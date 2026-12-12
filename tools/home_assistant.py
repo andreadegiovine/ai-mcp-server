@@ -394,6 +394,13 @@ def cerca_entita(
     ),
     group="hass",
     read_only=True,
+    annunci=[
+        "Cerco il dispositivo…",
+        "Cerco l'entità…",
+        "Vedo se trovo il dispositivo…",
+        "Cerco tra le entità…",
+        "Cerco tra i dispositivi…",
+    ],
 )
 async def hass_cerca_entita(testo: str = "", dominio: str = "", area: str = "", limite: int = 25) -> str:
     h = client_hass()
@@ -419,6 +426,13 @@ async def hass_cerca_entita(testo: str = "", dominio: str = "", area: str = "", 
     ),
     group="hass",
     read_only=True,
+    annunci=[
+        "Controllo il dispositivo…",
+        "Leggo lo stato…",
+        "Verifico lo stato…",
+        "Verifico il dispositivo…",
+        "Controllo lo stato…",
+    ],
 )
 async def hass_stato(entity_id: str) -> str:
     h = client_hass()
@@ -444,6 +458,13 @@ async def hass_stato(entity_id: str) -> str:
     ),
     group="hass",
     read_only=True,
+    annunci=[
+        "Dò un'occhiata a tutta la casa…",
+        "Faccio un riepilogo della casa…",
+        "Verifico la situazione della casa…",
+        "Controllo cosa succede in casa…",
+        "Riepilogo lo stato della casa…",
+    ],
 )
 async def hass_panoramica() -> str:
     h = client_hass()
@@ -507,6 +528,13 @@ async def hass_panoramica() -> str:
     ),
     group="hass",
     read_only=True,
+    annunci=[
+        "Consulto lo storico…",
+        "Controllo i dati degli ultimi giorni…",
+        "Vedo l'andamento…",
+        "Scarico lo storico…",
+        "Rileggo le misurazioni precedenti…",
+    ],
 )
 async def hass_storico(entity_id: str, ore: float = 24) -> str:
     h = client_hass()
@@ -554,6 +582,13 @@ async def hass_storico(entity_id: str, ore: float = 24) -> str:
     ),
     group="hass",
     read_only=True,
+    annunci=[
+        "Controllo le azioni disponibili…",
+        "Vedo cosa si può fare…",
+        "Consulto i servizi…",
+        "Verifico le opzioni del dispositivo…",
+        "Controllo cosa si può fare…",
+    ],
 )
 async def hass_servizi(dominio: str) -> str:
     h = client_hass()
@@ -628,6 +663,13 @@ def _richiede_conferma(entita: dict) -> bool:
     ),
     group="hass",
     destructive=True,
+    annunci=[
+        "Eseguo l'azione…",
+        "Mando il comando…",
+        "Invio il comando…",
+        "Eseguo il comando…",
+        "Invio l'azione…",
+    ],
 )
 async def hass_esegui_servizio(
     dominio: str, servizio: str, entity_id: str = "", dati: dict[str, Any] | None = None, conferma: bool = False

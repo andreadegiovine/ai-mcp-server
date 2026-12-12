@@ -42,6 +42,9 @@ mcp = FastMCP(
 
 REGISTERED_TOOLS: list[str] = []
 
+# Frase usata dai client vocali per i tool che non dichiarano annunci propri nel decoratore.
+ANNUNCIO_DEFAULT = "Faccio una cosa…"
+
 # Gruppi di strumenti attivi (ogni modulo di tools/ registra il proprio, es. FUNZIONALITA['hass'])
 FUNZIONALITA: dict[str, bool] = {}
 
@@ -58,8 +61,14 @@ def tool(
     group: str | None = None,
     read_only: bool | None = None,
     destructive: bool | None = None,
+    annunci: list[str] | None = None,
 ):
-    """Registra un tool MCP con gestione uniforme degli errori e feature-flag."""
+    """Registra un tool MCP con gestione uniforme degli errori e feature-flag.
+
+    'annunci' è l'array di frasi brevi da pronunciare da un client vocale prima dell'uso del tool:
+    viene esposto al client nel campo standard 'meta' della definizione del tool, sotto la chiave
+    'announcements'. Un client che non lo legge lo ignora; il server non lo usa per nulla.
+    """
 
     def deco(fn):
         @functools.wraps(fn)
@@ -92,6 +101,7 @@ def tool(
             title=title,
             description=description,
             annotations=ToolAnnotations(title=title, readOnlyHint=read_only, destructiveHint=destructive),
+            meta={"announcements": annunci or [ANNUNCIO_DEFAULT]},
             structured_output=False,
         )(wrapper)
         REGISTERED_TOOLS.append(name)

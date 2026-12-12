@@ -72,6 +72,13 @@ def telefono_leggibile(numero: str) -> str:
         "dell'utente stesso usa nome='io'. Usalo SUBITO quando l'utente ti comunica un indirizzo email o un "
         "numero, così la prossima volta non dovrai chiederlo. I campi non indicati restano invariati."
     ),
+    annunci=[
+        "Salvo il contatto…",
+        "Annoto in rubrica…",
+        "Registro il recapito…",
+        "Aggiungo alla rubrica…",
+        "Memorizzo il contatto…",
+    ],
 )
 async def rubrica_salva(nome: str, email: str = "", telefono: str = "", note: str = "") -> str:
     chiave = chiave_contatto(nome)
@@ -124,6 +131,13 @@ def _descr_contatto(c: dict) -> str:
         "l'utente stesso."
     ),
     read_only=True,
+    annunci=[
+        "Controllo la rubrica…",
+        "Cerco il contatto…",
+        "Vedo in rubrica…",
+        "Cerco tra i contatti…",
+        "Consulto la rubrica…",
+    ],
 )
 async def rubrica_cerca(testo: str = "") -> str:
     contatti = RUBRICA.load()
@@ -150,6 +164,13 @@ async def rubrica_cerca(testo: str = "") -> str:
         "Elimina un contatto dalla rubrica, oppure solo la sua email o il suo telefono (campo='email' o 'telefono')."
     ),
     destructive=True,
+    annunci=[
+        "Cancello il contatto…",
+        "Rimuovo dalla rubrica…",
+        "Cancello dalla rubrica…",
+        "Tolgo il contatto dalla rubrica…",
+        "Elimino il contatto…",
+    ],
 )
 async def rubrica_elimina(nome: str, campo: Literal["tutto", "email", "telefono"] = "tutto") -> str:
     chiave = chiave_contatto(nome)

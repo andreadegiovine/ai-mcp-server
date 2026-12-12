@@ -17,6 +17,13 @@ from nucleo.utilita import GIORNI, MESI
         "dipende dalla data attuale. Parametro opzionale fuso_orario IANA (es. 'America/New_York')."
     ),
     read_only=True,
+    annunci=[
+        "Controllo l'orologio…",
+        "Vedo che ore sono…",
+        "Controllo data e ora…",
+        "Guardo l'orologio di sistema…",
+        "Guardo l'orologio…",
+    ],
 )
 async def data_ora_corrente(fuso_orario: str | None = None) -> str:
     tz = TZ

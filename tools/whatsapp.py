@@ -88,6 +88,13 @@ def _invia_whatsapp_sync(dati: dict) -> None:
     ),
     group="whatsapp",
     destructive=True,
+    annunci=[
+        "Preparo il messaggio WhatsApp…",
+        "Compongo il messaggio…",
+        "Preparo l'invio…",
+        "Scrivo il messaggio…",
+        "Preparo l'invio del messaggio…",
+    ],
 )
 async def invia_whatsapp(
     destinatario: str = "io",

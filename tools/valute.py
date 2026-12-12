@@ -37,6 +37,13 @@ def _cambio(importo: float, da: str, a: str) -> str:
         "Converte un importo tra valute con i tassi ufficiali BCE aggiornati (codici ISO: EUR, USD, GBP, CHF, JPY...)."
     ),
     read_only=True,
+    annunci=[
+        "Converto la valuta…",
+        "Faccio il cambio…",
+        "Calcolo il cambio…",
+        "Faccio la conversione…",
+        "Converto il valore…",
+    ],
 )
 async def converti_valuta(importo: float, da: str, a: str) -> str:
     da, a = da.strip().upper(), a.strip().upper()

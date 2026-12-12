@@ -190,6 +190,13 @@ def _browser_disponibile() -> None:
         "naviga_chiudi. Facoltativo: id_conversazione per isolare le conversazioni."
     ),
     group="web",
+    annunci=[
+        "Apro la pagina…",
+        "Apro il sito…",
+        "Carico la pagina…",
+        "Apro il browser…",
+        "Visito la pagina…",
+    ],
 )
 async def naviga_apri(url: str, screenshot: bool = False, id_conversazione: IdConversazione = None) -> list:
     _browser_disponibile()
@@ -218,6 +225,13 @@ async def naviga_apri(url: str, screenshot: bool = False, id_conversazione: IdCo
         "naviga_apri."
     ),
     group="web",
+    annunci=[
+        "Navigo…",
+        "Eseguo l'azione…",
+        "Interagisco con la pagina…",
+        "Procedo con la navigazione…",
+        "Agisco sulla pagina…",
+    ],
 )
 async def naviga_azione(
     azione: str,
@@ -337,6 +351,13 @@ async def naviga_azione(
         "Se non c'è nessuna pagina aperta lo dice."
     ),
     group="web",
+    annunci=[
+        "Controllo dov'è il browser…",
+        "Vedo la pagina aperta…",
+        "Guardo a che punto siamo…",
+        "Verifico la navigazione…",
+        "Controllo lo stato della sessione…",
+    ],
 )
 async def naviga_stato(screenshot: bool = False, id_conversazione: IdConversazione = None) -> list:
     _browser_disponibile()
@@ -357,6 +378,13 @@ async def naviga_stato(screenshot: bool = False, id_conversazione: IdConversazio
         "La sessione si chiude comunque da sola dopo qualche minuto di inattività."
     ),
     group="web",
+    annunci=[
+        "Chiudo la pagina…",
+        "Chiudo il browser…",
+        "Concludo la navigazione…",
+        "Chiudo la sessione…",
+        "Libero la pagina…",
+    ],
 )
 async def naviga_chiudi(id_conversazione: IdConversazione = None) -> str:
     chiave = _chiave(id_conversazione)

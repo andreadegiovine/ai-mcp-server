@@ -18,6 +18,13 @@ from nucleo.workspace import IdConversazione, cartella_lavoro, percorso_workspac
     ),
     group="terminal",
     read_only=True,
+    annunci=[
+        "Preparo il link al file…",
+        "Genero il link…",
+        "Creo il collegamento al file…",
+        "Creo il link per scaricare il file…",
+        "Preparo il link di download…",
+    ],
 )
 async def link_file(
     percorso: str, descrizione: str = "", id_conversazione: IdConversazione = None, ctx: Context | None = None

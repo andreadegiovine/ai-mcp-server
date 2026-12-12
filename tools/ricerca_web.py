@@ -150,6 +150,13 @@ def _cerca_ddg(query: str, n: int) -> list[dict]:
         "Per notizie recenti preferisci cerca_notizie, per immagini cerca_immagini."
     ),
     read_only=True,
+    annunci=[
+        "Effettuo una ricerca online…",
+        "Cerco su internet…",
+        "Cerco online…",
+        "Cerco sul web…",
+        "Cerco risultati online…",
+    ],
 )
 async def cerca_online(query: str, num_risultati: int = 10) -> str:
     query = (query or "").strip()
@@ -186,6 +193,13 @@ async def cerca_online(query: str, num_risultati: int = 10) -> str:
         "Usalo per attualità, eventi recenti, risultati sportivi, ultime notizie."
     ),
     read_only=True,
+    annunci=[
+        "Controllo le ultime notizie…",
+        "Cerco le notizie…",
+        "Vedo cosa c'è di nuovo…",
+        "Guardo il notiziario…",
+        "Cerco le notizie del momento…",
+    ],
 )
 async def cerca_notizie(argomento: str, num_risultati: int = 8) -> str:
     n = max(1, min(int(num_risultati or 8), 25))

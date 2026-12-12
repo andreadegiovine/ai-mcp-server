@@ -16,6 +16,13 @@ MEMORIA = JsonStore(DATA_DIR / "memoria.json", [])
         "Salva in modo permanente un'informazione utile sull'utente o sul contesto (preferenze, nomi, "
         "abitudini, dati ricorrenti) per ricordarla nelle conversazioni future. Usa testi brevi e autonomi."
     ),
+    annunci=[
+        "Salvo in memoria…",
+        "Annoto nella memoria…",
+        "Memorizzo…",
+        "Salvo per il futuro…",
+        "Aggiungo ai miei appunti…",
+    ],
 )
 async def memoria_salva(testo: str, categoria: str = "generale") -> str:
     testo = testo.strip()
@@ -46,6 +53,13 @@ async def memoria_salva(testo: str, categoria: str = "generale") -> str:
         "per parole chiave o categoria. Consultala all'inizio delle conversazioni personali."
     ),
     read_only=True,
+    annunci=[
+        "Controllo i miei appunti…",
+        "Controllo in memoria…",
+        "Vedo cosa ricordo…",
+        "Consulto la memoria…",
+        "Rileggo quello che ho annotato…",
+    ],
 )
 async def memoria_leggi(cerca: str = "") -> str:
     dati = MEMORIA.load()
@@ -63,6 +77,13 @@ async def memoria_leggi(cerca: str = "") -> str:
     title="Elimina dalla memoria",
     description="Elimina una voce dalla memoria tramite il suo id (vedi memoria_leggi).",
     destructive=True,
+    annunci=[
+        "Cancello dalla memoria…",
+        "Rimuovo l'annotazione…",
+        "Dimentico l'informazione…",
+        "Tolgo il ricordo dalla memoria…",
+        "Elimino l'annotazione…",
+    ],
 )
 async def memoria_elimina(id: str) -> str:
     dati = MEMORIA.load()

@@ -115,6 +115,13 @@ def _formatta_evento(ev: dict, cal: str) -> str:
     ),
     group="calendar",
     read_only=True,
+    annunci=[
+        "Controllo il calendario…",
+        "Leggo gli eventi…",
+        "Vedo cosa c'è in agenda…",
+        "Consulto il calendario…",
+        "Controllo cosa è in programma…",
+    ],
 )
 async def calendario_eventi(da: str = "", a: str = "", giorni: int = 7, cerca: str = "", calendario: str = "") -> str:
     inizio = parse_data_ora(da)[0] if da.strip() else now()
@@ -186,6 +193,13 @@ def _corpo_tempi(inizio: str, fine: str, durata_minuti: int, tutto_il_giorno: bo
         "di un'intera giornata. promemoria_minuti aggiunge una notifica (es. 30)."
     ),
     group="calendar",
+    annunci=[
+        "Creo l'evento…",
+        "Annoto l'evento in agenda…",
+        "Aggiungo l'evento al calendario…",
+        "Scrivo l'evento sul calendario…",
+        "Registro l'evento…",
+    ],
 )
 async def calendario_crea_evento(
     titolo: str,
@@ -228,6 +242,13 @@ async def calendario_crea_evento(
         "Se cambi solo 'inizio' la durata originale viene mantenuta."
     ),
     group="calendar",
+    annunci=[
+        "Modifico l'evento…",
+        "Aggiorno l'evento in agenda…",
+        "Correggo l'evento…",
+        "Aggiorno i dettagli dell'evento…",
+        "Modifico i dati dell'evento…",
+    ],
 )
 async def calendario_modifica_evento(
     event_id: str,
@@ -275,6 +296,13 @@ async def calendario_modifica_evento(
     description="Elimina un evento dal Google Calendar. Chiedi conferma all'utente e poi richiama con conferma=true.",
     group="calendar",
     destructive=True,
+    annunci=[
+        "Elimino l'evento…",
+        "Rimuovo l'evento dall'agenda…",
+        "Cancello l'evento…",
+        "Tolgo l'evento dal calendario…",
+        "Cancello l'evento dal calendario…",
+    ],
 )
 async def calendario_elimina_evento(event_id: str, conferma: bool = False, calendario: str = "") -> str:
     cal = _cal_id(calendario)
@@ -295,6 +323,13 @@ async def calendario_elimina_evento(event_id: str, conferma: bool = False, calen
     description="Elenca i calendari Google accessibili con il loro ID (da usare nel parametro 'calendario').",
     group="calendar",
     read_only=True,
+    annunci=[
+        "Controllo l'agenda…",
+        "Leggo gli eventi in programma…",
+        "Vedo cosa c'è in calendario…",
+        "Consulto il calendario…",
+        "Sfoglio la lista degli eventi…",
+    ],
 )
 async def calendario_lista() -> str:
     res = await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.calendarList().list())

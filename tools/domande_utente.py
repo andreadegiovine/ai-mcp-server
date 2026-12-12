@@ -98,6 +98,13 @@ def _testo_domanda(domanda: str, opzioni: list[str], libera: bool, multipla: boo
         "Non usarlo per domande banali che puoi risolvere da solo."
     ),
     read_only=True,
+    annunci=[
+        "Ti faccio una domanda…",
+        "Ho bisogno di una tua risposta…",
+        "Devo chiederti una cosa…",
+        "Mi serve un'informazione da te…",
+        "Ti chiedo un'informazione…",
+    ],
 )
 async def chiedi_all_utente(
     domanda: str,

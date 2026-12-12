@@ -84,6 +84,13 @@ echo "Per un ambiente isolato: uv venv -p $V .venv && . .venv/bin/activate && uv
         "per esempio con npm install -g, uv pip in un venv o go install."
     ),
     group="terminal",
+    annunci=[
+        "Installo l'ambiente…",
+        "Preparo l'ambiente di sviluppo…",
+        "Installo le dipendenze…",
+        "Preparo l'ambiente…",
+        "Installo quello che serve…",
+    ],
 )
 async def ambiente_installa(
     strumento: Literal["node", "python", "go"], versione: str = "", id_conversazione: IdConversazione = None

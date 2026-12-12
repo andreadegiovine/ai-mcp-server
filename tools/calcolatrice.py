@@ -121,6 +121,13 @@ def calcola_espressione(espressione: str):
         "Usalo SEMPRE quando serve un risultato numerico preciso."
     ),
     read_only=True,
+    annunci=[
+        "Faccio il calcolo…",
+        "Faccio i conti…",
+        "Elaboro il risultato…",
+        "Calcolo il valore…",
+        "Faccio due conti rapidi…",
+    ],
 )
 async def calcola(espressione: str) -> str:
     try:

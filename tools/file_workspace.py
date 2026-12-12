@@ -23,6 +23,13 @@ from tools.lettura_documenti import NOMI_TIPI, estrai_testo_documento, tipo_docu
     ),
     group="terminal",
     read_only=True,
+    annunci=[
+        "Leggo il file…",
+        "Apro il file e leggo…",
+        "Consulto il documento…",
+        "Estraggo il contenuto…",
+        "Leggo il contenuto…",
+    ],
 )
 async def file_leggi(
     percorso: str, da_riga: int = 1, num_righe: int = 400, id_conversazione: IdConversazione = None
@@ -75,6 +82,13 @@ def _righe_file(p, percorso: str) -> tuple[str, list[str] | None]:
     ),
     group="terminal",
     destructive=True,
+    annunci=[
+        "Scrivo il file…",
+        "Salvo il file…",
+        "Scrivo il contenuto…",
+        "Creo il documento…",
+        "Salvo il documento…",
+    ],
 )
 async def file_scrivi(
     percorso: str, contenuto: str, aggiungi: bool = False, id_conversazione: IdConversazione = None
@@ -107,6 +121,13 @@ async def file_scrivi(
     ),
     group="terminal",
     destructive=True,
+    annunci=[
+        "Modifico il file…",
+        "Applico la modifica…",
+        "Correggo il file…",
+        "Aggiorno il contenuto…",
+        "Aggiorno il file…",
+    ],
 )
 async def file_modifica(
     percorso: str,
@@ -149,6 +170,13 @@ async def file_modifica(
     ),
     group="terminal",
     read_only=True,
+    annunci=[
+        "Dò un'occhiata alle cartelle…",
+        "Elenco i file…",
+        "Vedo cosa contiene…",
+        "Controllo il contenuto della cartella…",
+        "Esploro i file…",
+    ],
 )
 async def file_elenca(percorso: str = ".", pattern: str = "*", id_conversazione: IdConversazione = None) -> str:
     radice = cartella_lavoro(id_conversazione)
@@ -186,6 +214,13 @@ async def file_elenca(percorso: str = ".", pattern: str = "*", id_conversazione:
     ),
     group="terminal",
     read_only=True,
+    annunci=[
+        "Cerco nei file…",
+        "Cerco nel workspace…",
+        "Setaccio i file…",
+        "Cerco nelle cartelle…",
+        "Scorro i file alla ricerca…",
+    ],
 )
 async def file_cerca(
     regex: str,

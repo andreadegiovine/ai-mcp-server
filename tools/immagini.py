@@ -92,6 +92,13 @@ def _scarica_anteprima(info: dict) -> ImageContent | None:
         "Per mostrare un'immagine all'utente nella chat scrivi nella risposta: ![descrizione](URL_immagine)."
     ),
     read_only=True,
+    annunci=[
+        "Cerco le immagini…",
+        "Cerco immagini sul web…",
+        "Trovo le immagini giuste…",
+        "Cerco le foto…",
+        "Scorro i risultati delle immagini…",
+    ],
 )
 async def cerca_immagini(query: str, numero: int = 4, mostra_anteprime: bool = True) -> list:
     n = max(1, min(int(numero or 4), 10))
@@ -151,6 +158,13 @@ async def cerca_immagini(query: str, numero: int = 4, mostra_anteprime: bool = T
         " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
     ),
     read_only=True,
+    annunci=[
+        "Guardo l'immagine…",
+        "Analizzo l'immagine…",
+        "Osservo l'immagine…",
+        "Dò un'occhiata all'immagine…",
+        "Esamino l'immagine…",
+    ],
 )
 async def vedi_immagine(sorgente: str, id_conversazione: IdConversazione = None, ctx: Context | None = None) -> list:
     sorgente = sorgente.strip()

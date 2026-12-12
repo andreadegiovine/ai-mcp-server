@@ -85,6 +85,13 @@ def _invia_email_sync(dati: dict) -> None:
     ),
     group="email",
     destructive=True,
+    annunci=[
+        "Preparo l'email…",
+        "Compongo l'email…",
+        "Preparo l'invio…",
+        "Scrivo l'email…",
+        "Scrivo il contenuto dell'email…",
+    ],
 )
 async def invia_email(
     destinatario: str = "io",

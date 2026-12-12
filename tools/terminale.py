@@ -143,6 +143,13 @@ def _nome_vocale(comando: str) -> str:
     ),
     group="terminal",
     destructive=True,
+    annunci=[
+        "Eseguo il comando…",
+        "Lancio il comando…",
+        "Faccio girare il comando…",
+        "Avvio il processo…",
+        "Avvio l'esecuzione…",
+    ],
 )
 async def terminale_esegui(
     comando: str,
@@ -190,6 +197,13 @@ async def terminale_esegui(
         "i processi di quella conversazione."
     ),
     group="terminal",
+    annunci=[
+        "Controllo i processi…",
+        "Vedo cosa gira…",
+        "Guardo i processi…",
+        "Verifico i processi in background…",
+        "Controllo i processi attivi…",
+    ],
 )
 async def terminale_processi(
     azione: Literal["lista", "output", "termina"] = "lista", id: str = "", id_conversazione: IdConversazione = None
@@ -224,6 +238,13 @@ async def terminale_processi(
     ),
     group="terminal",
     destructive=True,
+    annunci=[
+        "Eseguo lo script…",
+        "Eseguo il codice…",
+        "Eseguo il Python…",
+        "Lancio lo script…",
+        "Elaboro i dati…",
+    ],
 )
 async def esegui_python(codice: str, timeout_secondi: int = 60, id_conversazione: IdConversazione = None) -> str:
     base = cartella_lavoro(id_conversazione)

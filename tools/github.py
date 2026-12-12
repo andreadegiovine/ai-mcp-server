@@ -222,6 +222,13 @@ async def _ramo_corrente(repo_dir: Path, base: Path) -> str:
         "github_push. Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
     ),
     group="github",
+    annunci=[
+        "Scarico il repository…",
+        "Clono il progetto…",
+        "Porto il codice in locale…",
+        "Preparo la repo…",
+        "Clono la repository…",
+    ],
 )
 async def github_clona(repo: str, ramo: str = "", cartella: str = "", id_conversazione: IdConversazione = None) -> str:
     repo = _controlla_repo(repo)
@@ -251,6 +258,13 @@ async def github_clona(repo: str, ramo: str = "", cartella: str = "", id_convers
     ),
     group="github",
     read_only=True,
+    annunci=[
+        "Controllo lo stato della repo…",
+        "Vedo le modifiche…",
+        "Controllo i commit…",
+        "Verifico lo stato del repository…",
+        "Dò un'occhiata alla repo…",
+    ],
 )
 async def github_stato(cartella: str, id_conversazione: IdConversazione = None) -> str:
     repo_dir, base = _cartella_repo(cartella, id_conversazione)
@@ -279,6 +293,13 @@ async def github_stato(cartella: str, id_conversazione: IdConversazione = None) 
         "Il commit resta locale finché non usi github_push."
     ),
     group="github",
+    annunci=[
+        "Faccio il commit…",
+        "Registro le modifiche…",
+        "Salvo il commit…",
+        "Preparo il commit…",
+        "Memorizzo le modifiche…",
+    ],
 )
 async def github_commit(cartella: str, messaggio: str, file: str = "", id_conversazione: IdConversazione = None) -> str:
     repo_dir, base = _cartella_repo(cartella, id_conversazione)
@@ -310,6 +331,13 @@ async def github_commit(cartella: str, messaggio: str, file: str = "", id_conver
     ),
     group="github",
     destructive=True,
+    annunci=[
+        "Invio le modifiche…",
+        "Pusho il codice…",
+        "Invio tutto su GitHub…",
+        "Carico i commit…",
+        "Trasferisco le modifiche…",
+    ],
 )
 async def github_push(
     cartella: str = "",
@@ -402,6 +430,13 @@ def _api(metodo: str, percorso: str, **kw) -> dict:
         "chiamata restituisce la domanda di conferma; dopo il sì richiama con il codice_conferma ricevuto."
     ),
     group="github",
+    annunci=[
+        "Apro la pull request…",
+        "Preparo la pull request…",
+        "Apro la richiesta…",
+        "Invio la proposta di modifica…",
+        "Creo la pull request…",
+    ],
 )
 async def github_crea_pull_request(
     repo: str = "",

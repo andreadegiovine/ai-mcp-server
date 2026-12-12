@@ -221,6 +221,13 @@ def _descr_timer(t: dict) -> str:
         "'tutti' o 'lun,mer,ven'). 'echo': su quale Echo (vuoto = quello che ha ricevuto la richiesta)."
     ),
     group="timer",
+    annunci=[
+        "Imposto il timer…",
+        "Accendo il timer…",
+        "Programmo il timer…",
+        "Preparo il timer…",
+        "Imposto la sveglia…",
+    ],
 )
 async def timer_imposta(
     durata: str = "", etichetta: str = "", orario: str = "", giorni: str = "", echo: str = ""
@@ -290,6 +297,13 @@ def _descr_giorni(giorni) -> str:
         "'quanto manca al timer?'."
     ),
     read_only=True,
+    annunci=[
+        "Controllo i timer…",
+        "Vedo i timer attivi…",
+        "Elenco i timer…",
+        "Verifico le sveglie…",
+        "Guardo cosa è programmato…",
+    ],
 )
 async def timer_lista() -> str:
     righe = []
@@ -329,6 +343,13 @@ async def timer_lista() -> str:
         "Annulla anche le sveglie ricorrenti dell'Echo (per id o nome)."
     ),
     destructive=True,
+    annunci=[
+        "Tolgo il timer…",
+        "Spengo il timer…",
+        "Cancello il timer…",
+        "Rimuovo il timer…",
+        "Annullo il timer…",
+    ],
 )
 async def timer_annulla(id_o_etichetta: str) -> str:
     eliminati = TIMER.annulla(id_o_etichetta)

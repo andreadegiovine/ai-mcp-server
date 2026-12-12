@@ -153,6 +153,13 @@ async def _scarica_pagina(url: str) -> str:
         "l'utente invia un link chiedendo analisi o riassunti."
     ),
     read_only=True,
+    annunci=[
+        "Leggo la pagina…",
+        "Scarico il contenuto…",
+        "Estraggo il testo…",
+        "Consulto la fonte…",
+        "Consulto la pagina…",
+    ],
 )
 async def leggi_pagina_web(url: str, parte: int = 1) -> str:
     url = await asyncio.to_thread(controlla_url, url)
@@ -178,6 +185,13 @@ async def leggi_pagina_web(url: str, parte: int = 1) -> str:
         " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
     ),
     read_only=True,
+    annunci=[
+        "Scatto uno screenshot…",
+        "Fotografo la pagina…",
+        "Catturo la pagina…",
+        "Preparo l'immagine della pagina…",
+        "Catturo l'immagine della pagina…",
+    ],
 )
 async def screenshot_pagina(
     url: str, pagina_intera: bool = False, id_conversazione: IdConversazione = None, ctx: Context | None = None
@@ -221,6 +235,13 @@ async def screenshot_pagina(
         " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
     ),
     group="terminal",
+    annunci=[
+        "Scarico il file…",
+        "Salvo il file…",
+        "Download in corso…",
+        "Scarico il documento…",
+        "Recupero il file…",
+    ],
 )
 async def scarica_file(
     url: str, percorso_destinazione: str = "", id_conversazione: IdConversazione = None, ctx: Context | None = None

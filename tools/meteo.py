@@ -98,6 +98,13 @@ def _meteo(lat: float, lon: float, giorni: int) -> dict:
         "Utile per domande su temperatura, pioggia, vento, alba/tramonto, UV."
     ),
     read_only=True,
+    annunci=[
+        "Controllo il meteo…",
+        "Guardo le previsioni…",
+        "Vedo che tempo fa…",
+        "Consulto il meteo…",
+        "Vedo com'è il tempo…",
+    ],
 )
 async def meteo(
     localita: str | None = None, latitudine: float | None = None, longitudine: float | None = None, giorni: int = 3

@@ -433,6 +433,13 @@ LETTORE = LettoreMusicale()
         "simili=false per riprodurre solo il brano richiesto."
     ),
     group="music",
+    annunci=[
+        "Avvio la musica…",
+        "Metto la musica…",
+        "Preparo il brano…",
+        "Faccio partire la musica…",
+        "Avvio il brano…",
+    ],
 )
 async def musica_riproduci(richiesta: str, echo: str = "", simili: bool = True) -> str:
     if not richiesta.strip():
@@ -450,6 +457,13 @@ async def musica_riproduci(richiesta: str, echo: str = "", simili: bool = True) 
         "ferma la musica dopo quel tempo, es. 'spegni la musica tra mezz'ora')."
     ),
     group="music",
+    annunci=[
+        "Modifico la riproduzione…",
+        "Invio comando per la musica…",
+        "Agisco sulla riproduzione…",
+        "Invio il comando…",
+        "Eseguo il comando…",
+    ],
 )
 async def musica_controlla(
     azione: Literal[
@@ -521,6 +535,13 @@ async def musica_controlla(
         "musica in corso, lo avvia."
     ),
     group="music",
+    annunci=[
+        "Aggiungo alla coda…",
+        "Metto in fila…",
+        "Accodo il brano…",
+        "Metto in coda…",
+        "Aggiungo il brano…",
+    ],
 )
 async def musica_aggiungi_in_coda(richiesta: str) -> str:
     return await LETTORE.accoda(richiesta)
@@ -535,6 +556,13 @@ async def musica_aggiungi_in_coda(richiesta: str) -> str:
     ),
     group="music",
     read_only=True,
+    annunci=[
+        "Controllo lo stato di riproduzione…",
+        "Verifico la riproduzione…",
+        "Verifico lo stato di riproduzione…",
+        "Guardo cosa sta suonando…",
+        "Controllo la riproduzione…",
+    ],
 )
 async def musica_stato() -> str:
     L = LETTORE
