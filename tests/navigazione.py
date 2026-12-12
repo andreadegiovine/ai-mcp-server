@@ -1,6 +1,7 @@
 """
-Test della navigazione persistente (tools/navigazione_web.py): avviabile anche da solo con
-'python tests/test_navigazione.py', oltre che con pytest. Usa un piccolo sito web locale
+Test della navigazione persistente (tools/navigazione_web.py): si avvia con
+'python tests/navigazione.py' (nome volutamente senza prefisso test_, per non essere raccolto
+da pytest insieme alla suite e2e, che condivide lo stesso processo). Usa un piccolo sito web locale
 (e quindi WEB_ALLOW_PRIVATE_URLS=true) e il Chromium di Playwright del server.
 """
 
@@ -63,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
             self._srv(404, "<html><body>Non trovato</body></html>")
 
 
-def testo(risultato):
+def _estrai_testo(risultato):
     if isinstance(risultato, str):
         return risultato
     return "\n".join(x.text for x in risultato if hasattr(x, "text"))
@@ -76,88 +77,88 @@ async def main():
     conv = "test-naviga"
 
     # 1. nessuna pagina aperta
-    t = testo(await t_nav.naviga_stato(id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_stato(id_conversazione=conv))
     check("stato senza pagina aperta", "Nessuna pagina aperta" in t, t)
-    t = testo(await t_nav.naviga_azione(azione="indietro", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="indietro", id_conversazione=conv))
     check("azione senza pagina aperta", "Nessuna pagina aperta" in t, t)
 
     # 2. apertura
-    t = testo(await t_nav.naviga_apri(url=base_url + "/", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_apri(url=base_url + "/", id_conversazione=conv))
     check("apri: url, titolo e testo", "URL:" in t and "Titolo: Home" in t and "Benvenuto" in t, t)
 
     # 3. schema non consentito
-    t = testo(await t_nav.naviga_apri(url="ftp://esempio.com/file", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_apri(url="ftp://esempio.com/file", id_conversazione=conv))
     check("apri: schema non http/https rifiutato", "rifiutato" in t.lower(), t)
 
     # 4. URL di rete locale rifiutato quando WEB_ALLOW_PRIVATE_URLS=false
     n_rete.WEB_ALLOW_PRIVATE_URLS = False
     try:
-        t = testo(await t_nav.naviga_apri(url=base_url + "/", id_conversazione=conv))
+        t = _estrai_testo(await t_nav.naviga_apri(url=base_url + "/", id_conversazione=conv))
         check("apri: rete locale rifiutata con flag false", "rifiutato" in t.lower(), t)
     finally:
         n_rete.WEB_ALLOW_PRIVATE_URLS = True
 
     # 5. click su un link per testo -> naviga
-    t = testo(await t_nav.naviga_azione(azione="clicca", testo="Vai a pagina 2", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="clicca", testo="Vai a pagina 2", id_conversazione=conv))
     check("clicca per testo: naviga alla pagina 2", "/pagina2.html" in t and "Sezione due" in t, t)
 
     # 6. indietro / avanti
-    t = testo(await t_nav.naviga_azione(azione="indietro", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="indietro", id_conversazione=conv))
     check("indietro torna alla home", "Titolo: Home" in t, t)
-    t = testo(await t_nav.naviga_azione(azione="avanti", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="avanti", id_conversazione=conv))
     check("avanti torna alla pagina 2", "Sezione due" in t, t)
     await t_nav.naviga_azione(azione="indietro", id_conversazione=conv)
 
     # 7. scrivi in un campo (per selettore) + click sul pulsante -> form inviato
-    t = testo(
+    t = _estrai_testo(
         await t_nav.naviga_azione(azione="scrivi", selettore='input[name="q"]', valore="ravioli", id_conversazione=conv)
     )
     check("scrivi nel campo", "Non trovo il campo" not in t, t)
-    t = testo(await t_nav.naviga_azione(azione="clicca", testo="Cerca", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="clicca", testo="Cerca", id_conversazione=conv))
     check("clicca sul pulsante: form inviato", "Risultati per: ravioli" in t, t)
 
     # 8. scrivi per nome del campo (placeholder) + premi Invio -> invio del form
     await t_nav.naviga_azione(azione="indietro", id_conversazione=conv)
-    t = testo(await t_nav.naviga_azione(azione="scrivi", testo="cerca", valore="pizza", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="scrivi", testo="cerca", valore="pizza", id_conversazione=conv))
     check("scrivi per placeholder", "Non trovo il campo" not in t, t)
-    t = testo(await t_nav.naviga_azione(azione="premi", valore="Enter", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="premi", valore="Enter", id_conversazione=conv))
     check("premi Enter: form inviato", "Risultati per: pizza" in t, t)
 
     # 9. errori utili
-    t = testo(await t_nav.naviga_azione(azione="clicca", testo="Elemento magico", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="clicca", testo="Elemento magico", id_conversazione=conv))
     check("click su elemento assente: errore con candidati", "Non trovo un elemento" in t, t)
-    t = testo(await t_nav.naviga_azione(azione="salta", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_azione(azione="salta", id_conversazione=conv))
     check("azione sconosciuta: messaggio con le azioni valide", "non riconosciuta" in t, t)
 
     # 10. screenshot nel workspace della conversazione
     await t_nav.naviga_azione(azione="indietro", id_conversazione=conv)
-    t = testo(await t_nav.naviga_stato(screenshot=True, id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_stato(screenshot=True, id_conversazione=conv))
     conv_dir = Path(_TMP) / "workspace" / conv
     foto = list((conv_dir / "screenshot").glob("naviga_*.png")) if conv_dir.exists() else []
     check("stato con screenshot: file nel workspace", bool(foto) and foto[0].stat().st_size > 0, foto)
 
     # 11. sessione persistente tra le chiamate
-    t1 = testo(await t_nav.naviga_stato(id_conversazione=conv))
-    t2 = testo(await t_nav.naviga_stato(id_conversazione=conv))
+    t1 = _estrai_testo(await t_nav.naviga_stato(id_conversazione=conv))
+    t2 = _estrai_testo(await t_nav.naviga_stato(id_conversazione=conv))
     check("stato ripetuto: stessa pagina ancora viva", "URL:" in t1 and t1 == t2, (t1, t2))
 
     # 12. chiusura e riapertura
-    t = testo(await t_nav.naviga_chiudi(id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_chiudi(id_conversazione=conv))
     check("chiudi", "chiusa" in t, t)
-    t = testo(await t_nav.naviga_stato(id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_stato(id_conversazione=conv))
     check("dopo chiudi: nessuna pagina", "Nessuna pagina aperta" in t, t)
-    t = testo(await t_nav.naviga_apri(url=base_url + "/", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_apri(url=base_url + "/", id_conversazione=conv))
     check("riapertura dopo chiudi", "Titolo: Home" in t, t)
 
     # 13. pagina con errore HTTP
-    t = testo(await t_nav.naviga_apri(url=base_url + "/inesistente", id_conversazione=conv))
+    t = _estrai_testo(await t_nav.naviga_apri(url=base_url + "/inesistente", id_conversazione=conv))
     check("apri: HTTP 404 segnalato", "404" in t, t)
 
     # 14. timeout di inattività
     originale = t_nav.NAVIGA_TIMEOUT_INATTIVITA
     try:
         t_nav.NAVIGA_TIMEOUT_INATTIVITA = 0
-        t = testo(await t_nav.naviga_stato(id_conversazione=conv))
+        t = _estrai_testo(await t_nav.naviga_stato(id_conversazione=conv))
         check("timeout inattivita: sessione chiusa", "Nessuna pagina aperta" in t, t)
     finally:
         t_nav.NAVIGA_TIMEOUT_INATTIVITA = originale
@@ -168,9 +169,9 @@ async def main():
         t_nav.NAVIGA_MAX_PAGINE = 1
         await t_nav.naviga_apri(url=base_url + "/", id_conversazione="conv-a")
         await t_nav.naviga_apri(url=base_url + "/", id_conversazione="conv-b")
-        t = testo(await t_nav.naviga_stato(id_conversazione="conv-a"))
+        t = _estrai_testo(await t_nav.naviga_stato(id_conversazione="conv-a"))
         check("max pagine: la sessione piu vecchia viene chiusa", "Nessuna pagina aperta" in t, t)
-        t = testo(await t_nav.naviga_stato(id_conversazione="conv-b"))
+        t = _estrai_testo(await t_nav.naviga_stato(id_conversazione="conv-b"))
         check("max pagine: l'ultima resta viva", "Titolo: Home" in t, t)
     finally:
         t_nav.NAVIGA_MAX_PAGINE = originale
@@ -179,7 +180,7 @@ async def main():
 
     # 16. screenshot senza id_conversazione: va nel workspace globale (come screenshot_pagina)
     await t_nav.naviga_apri(url=base_url + "/")
-    t = testo(await t_nav.naviga_stato(screenshot=True))
+    t = _estrai_testo(await t_nav.naviga_stato(screenshot=True))
     foto_globali = list((Path(_TMP) / "workspace" / "screenshot").glob("naviga_*.png"))
     check("screenshot senza id_conversazione: salvato nel workspace globale", bool(foto_globali), foto_globali)
     await t_nav.naviga_chiudi()
