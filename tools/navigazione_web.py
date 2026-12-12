@@ -180,7 +180,7 @@ def _browser_disponibile() -> None:
 
 @tool(
     "naviga_apri",
-    title="Apre una pagina e resta nella sessione di navigazione",
+    title="Apri il browser",
     description=(
         "Apre un URL nella sessione di browser persistente dell'agente e ne restituisce testo, titolo ed elementi "
         "interattivi, SENZA chiudere la pagina: la sessione resta viva tra le chiamate (cookie inclusi), così puoi "
@@ -210,7 +210,7 @@ async def naviga_apri(
 
 @tool(
     "naviga_azione",
-    title="Agisce sulla pagina aperta nella sessione di navigazione",
+    title="Azione sul browser",
     description=(
         "Esegue un'azione sulla pagina della sessione di navigazione aperta con naviga_apri e restituisce lo stato "
         "dopo l'azione. Azioni: 'clicca' (selettore CSS o testo del link/bottone), 'scrivi' (testo in un campo: "
@@ -331,7 +331,7 @@ async def naviga_azione(
 
 @tool(
     "naviga_stato",
-    title="Stato della pagina nella sessione di navigazione",
+    title="Stato del browser",
     description=(
         "Restituisce URL, titolo, testo ed elementi interattivi della pagina aperta nella sessione di navigazione, "
         "senza muoversi. Con screenshot=True allega anche uno screenshot (serve id_conversazione). "
@@ -354,7 +354,7 @@ async def naviga_stato(
 
 @tool(
     "naviga_chiudi",
-    title="Chiude la pagina della sessione di navigazione",
+    title="Chiudi il browser",
     description=(
         "Chiude la pagina aperta nella sessione di navigazione (i cookie restano nella sessione browser del server). "
         "La sessione si chiude comunque da sola dopo qualche minuto di inattività."
