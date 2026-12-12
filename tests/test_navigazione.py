@@ -19,8 +19,6 @@ os.environ["NAVIGA_TIMEOUT_INATTIVITA"] = "10"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import asyncio  # noqa: E402
-
 import nucleo.rete as n_rete  # noqa: E402
 import tools.navigazione_web as t_nav  # noqa: E402
 
@@ -111,7 +109,9 @@ async def main():
     await t_nav.naviga_azione(azione="indietro", id_conversazione=conv)
 
     # 7. scrivi in un campo (per selettore) + click sul pulsante -> form inviato
-    t = testo(await t_nav.naviga_azione(azione="scrivi", selettore='input[name="q"]', valore="ravioli", id_conversazione=conv))
+    t = testo(
+        await t_nav.naviga_azione(azione="scrivi", selettore='input[name="q"]', valore="ravioli", id_conversazione=conv)
+    )
     check("scrivi nel campo", "Non trovo il campo" not in t, t)
     t = testo(await t_nav.naviga_azione(azione="clicca", testo="Cerca", id_conversazione=conv))
     check("clicca sul pulsante: form inviato", "Risultati per: ravioli" in t, t)

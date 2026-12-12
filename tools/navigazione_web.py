@@ -15,7 +15,8 @@ from nucleo.utilita import now
 from nucleo.workspace import IdConversazione, cartella_lavoro, relativo
 
 try:
-    from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
+    from playwright.async_api import Page
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
 except ImportError:  # pragma: no cover
     Page = Any  # type: ignore[misc,assignment]
     PlaywrightTimeout = TimeoutError  # type: ignore[misc,assignment]
@@ -26,10 +27,10 @@ NAVIGA_TESTO_CHARS = env_int("NAVIGA_TESTO_CHARS", 4000)
 NAVIGA_ELEMENTI_MAX = 40
 _LARGHEZZA = 1366
 
-_JS_STATO = """() => {
+_JS_STATO = """(limite) => {
     const out = [];
     document.querySelectorAll('a, button, input, select, textarea, [role="button"]').forEach(el => {
-        if (out.length >= %d) return;
+        if (out.length >= limite) return;
         const r = el.getBoundingClientRect();
         if (r.width === 0 && r.height === 0) return;
         const testo = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '')
@@ -38,7 +39,7 @@ _JS_STATO = """() => {
         out.push(el.tagName.toLowerCase() + (testo ? ': ' + testo : '') + (href ? ' -> ' + href : ''));
     });
     return { testo: document.body ? document.body.innerText : '', elementi: out };
-}""" % NAVIGA_ELEMENTI_MAX
+}"""
 
 
 class _Sessione:
@@ -119,7 +120,7 @@ async def _aspetta_caricamento(page: "Page") -> None:
 
 async def _stato(page: "Page", screenshot: bool = False, base=None) -> list:
     """Testo della pagina, intestazione (titolo e URL) ed elenco degli elementi interattivi; opzionale screenshot."""
-    stato = await page.evaluate(_JS_STATO)
+    stato = await page.evaluate(_JS_STATO, NAVIGA_ELEMENTI_MAX)
     testo = (stato.get("testo") or "").strip()
     troncato = len(testo) > NAVIGA_TESTO_CHARS
     titolo = await page.title()
@@ -154,7 +155,7 @@ async def _esegui(chiave: str, azione) -> list:
         s = _SESSIONI[chiave]
         s.tocca()
         try:
-            risultato = await azione(s.page)
+            await azione(s.page)
         except PlaywrightTimeout as e:
             dove = s.page.url if s.viva else "(pagina chiusa)"
             raise UserError(f"Timeout durante l'azione ({e}). La pagina è rimasta su {dove}.")
@@ -190,9 +191,7 @@ def _browser_disponibile() -> None:
     ),
     group="web",
 )
-async def naviga_apri(
-    url: str, screenshot: bool = False, id_conversazione: IdConversazione = None
-) -> list:
+async def naviga_apri(url: str, screenshot: bool = False, id_conversazione: IdConversazione = None) -> list:
     _browser_disponibile()
     url = await asyncio.to_thread(controlla_url, url)
     chiave = _chiave(id_conversazione)
@@ -339,9 +338,7 @@ async def naviga_azione(
     ),
     group="web",
 )
-async def naviga_stato(
-    screenshot: bool = False, id_conversazione: IdConversazione = None
-) -> list:
+async def naviga_stato(screenshot: bool = False, id_conversazione: IdConversazione = None) -> list:
     _browser_disponibile()
     chiave = _chiave(id_conversazione)
     s = await _sessione_attiva(chiave)
