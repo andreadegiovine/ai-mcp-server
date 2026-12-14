@@ -6,6 +6,44 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-12 · Annunci vocali per i client voice (`meta.announcements`)
+
+### Obiettivo
+L'agente viene usato solo a voce tramite un proxy: prima di ogni chiamata a un tool Serve una frase breve pronunciata dall'Echo, così l'utente sa cosa sta facendo l'agente.
+
+### Attività svolte
+- ✅ **Decoratore `@tool` con parametro `annunci`**: lista di frasi brevi passing al client nel campo standard MCP `meta.announcements` di `tools/list` (nessun formato personalizzato: il proxy legge i metadati con la lista dei tool)
+- ✅ **Frasi per tutti i 57 tool**, approvate una a una (es. `cerca_online`: "Effettuo una ricerca online…", "Cerco sul web…"); fallback "Faccio una cosa…" per i tool senza annunci
+- ✅ **Nuovo test nella suite** (sezione `annunci`): ogni tool è esposto nel meta, ha annunci non vuoti e brevi, almeno due frasi distinte
+- ✅ Test: **260/260 controlli superati**
+
+### Decisioni prese
+- Chiave del meta in inglese (`announcements`), conforme allo standard MCP; i client non-voci ignorano il campo
+
+---
+
+## 2026-12-11 · Nuovo tool di navigazione web con sessione browser persistente
+
+### Obiettivo
+Navigare come un utente reale (aprire pagine, cliccare, compilare campi, scorrere) mantenendo la sessione tra le chiamate, a differenza della sola lettura una tantum di `leggi_pagina_web`.
+
+### Attività svolte
+- ✅ **Nuovo modulo `tools/navigazione_web.py`**: `naviga_apri` (apre un URL e restituisce testo + elementi interattivi), `naviga_azione` (clicca, scrivi, premi, indietro/avanti, aggiorna, scorri), `naviga_stato` e `naviga_chiudi`; sessione Playwright persistente per conversazione, chiusa automaticamente dopo 10 minuti di inattività (`NAVIGA_TIMEOUT_INATTIVITA`), max 5 pagine per sessione (`NAVIGA_MAX_PAGINE`)
+- ✅ **Sicurezza ereditata dal modulo web**: solo http/https, blocco IP privati e redirect verso reti interne (anti-SSRF), cookie accettati al primo caricamento
+- ✅ **Test dedicati** (`tests/navigazione.py`, 24 controlli) su un piccolo sito web locale: apertura, click, compilazione campi, stato, chiusura
+- ✅ **Lint**: corrette le 4 segnalazioni `ruff` sul nuovo codice (import non usati, import Playwright su righe separate, template JS senza `%` format, variabile inutilizzata) e formattati i file
+- ✅ **Rinomina `test_navigazione.py` → `navigazione.py`**: a livello di modulo il file impostava variabili d'ambiente e importava il server; raccolto da pytest nella stessa sessione dei test e2e li rompeva (21 fallimenti). Ora si avvia da solo con `python tests/navigazione.py`, come `documenti.py`
+- ✅ Test: **256/256 controlli superati** (prima degli annunci vocali), lint verde in CI
+
+### Decisioni prese
+- I file di test script-style non usano il prefisso `test_` per non essere raccolti da pytest; pytest esegue solo la suite e2e per area
+- Il limite di elementi interattivi restituiti passa come argomento a `page.evaluate`, non più con la formattazione `%` del template JS
+
+### Prossimi passi
+- ⏳ Proxy vocale: leggere `meta.announcements` dalla lista dei tool e pronunciare una frase a caso (senza ripetizioni di fila) prima di ogni chiamata
+
+---
+
 ## 2026-11-26 · Configurazione del server invisibile all'agente
 
 ### Problema
