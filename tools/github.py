@@ -219,7 +219,7 @@ async def _ramo_corrente(repo_dir: Path, base: Path) -> str:
     description=(
         "Clona nel workspace un repository GitHub autorizzato (es. 'utente/progetto'), opzionalmente su un ramo. "
         "Poi puoi modificarlo con i tool sui file o con il terminale, e salvare le modifiche con github_commit e "
-        "github_push. Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        "github_push. Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="github",
     annunci=[
@@ -263,7 +263,7 @@ async def github_clona(repo: str, ramo: str = "", cartella: str = "", id_convers
         "Vedo le modifiche…",
         "Controllo i commit…",
         "Verifico lo stato del repository…",
-        "Dò un'occhiata alla repo…",
+        "Do un'occhiata alla repo…",
     ],
 )
 async def github_stato(cartella: str, id_conversazione: IdConversazione = None) -> str:
@@ -332,11 +332,11 @@ async def github_commit(cartella: str, messaggio: str, file: str = "", id_conver
     group="github",
     destructive=True,
     annunci=[
-        "Invio le modifiche…",
-        "Pusho il codice…",
-        "Invio tutto su GitHub…",
-        "Carico i commit…",
-        "Trasferisco le modifiche…",
+        "Preparo il push…",
+        "Mi occupo del push…",
+        "Preparo l'invio su GitHub…",
+        "Preparo i commit da inviare…",
+        "Lavoro al push…",
     ],
 )
 async def github_push(
@@ -431,11 +431,11 @@ def _api(metodo: str, percorso: str, **kw) -> dict:
     ),
     group="github",
     annunci=[
-        "Apro la pull request…",
         "Preparo la pull request…",
-        "Apro la richiesta…",
-        "Invio la proposta di modifica…",
-        "Creo la pull request…",
+        "Mi occupo della pull request…",
+        "Preparo la richiesta di modifica…",
+        "Lavoro alla pull request…",
+        "Preparo la proposta di modifica…",
     ],
 )
 async def github_crea_pull_request(

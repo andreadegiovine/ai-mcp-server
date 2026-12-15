@@ -182,7 +182,7 @@ async def leggi_pagina_web(url: str, parte: int = 1) -> str:
     description=(
         "Apre un URL e restituisce uno screenshot (immagine) della pagina, utile per vedere layout, grafici, "
         "mappe o contenuti visivi che il testo non descrive. Lo screenshot viene anche salvato nel workspace."
-        " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        " Lavora nella cartella della conversazione (id_conversazione)."
     ),
     read_only=True,
     annunci=[
@@ -232,7 +232,7 @@ async def screenshot_pagina(
     description=(
         "Scarica un file da un URL http/https e lo salva nel workspace (es. dataset, archivi, PDF). "
         "Restituisce percorso e dimensione. Per i repository git usa invece terminale_esegui con 'git clone'."
-        " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        " Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     annunci=[

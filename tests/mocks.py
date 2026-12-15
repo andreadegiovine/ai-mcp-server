@@ -397,8 +397,77 @@ async def dist(req):
     return Response(p.read_bytes())
 
 
+# --- Sito per la navigazione interattiva (naviga_*) ---
+NAV_RICEVUTI = []  # dati arrivati al sito con richieste diverse da GET
+_NAV = {
+    "/nav/": """<!doctype html><html><head><title>Home</title></head><body><h1>Benvenuto</h1>
+<a href="/nav/pagina2">Vai a pagina 2</a>
+<form action="/nav/cerca"><input name="q" placeholder="cerca qui"><button type="submit">Cerca</button></form>
+</body></html>""",
+    "/nav/pagina2": """<!doctype html><html><head><title>Pagina 2</title></head><body><h1>Sezione due</h1>
+<a href="/nav/">Torna a home</a></body></html>""",
+    "/nav/login": """<!doctype html><html><head><title>Accesso</title></head><body>
+<form method="post" action="/nav/accedi">
+<label>Nome dell'utente <input name="utente"></label>
+<input type="password" name="pw" placeholder="password"><input type="hidden" name="csrf" value="xyz">
+<button type="submit">Accedi</button></form></body></html>""",
+    "/nav/app": """<!doctype html><html><head><title>App</title></head><body>
+<input id="msg" placeholder="messaggio"><button id="manda">Manda</button><p id="esito">pronto</p>
+<script>
+fetch('/nav/telemetria', {method: 'POST', body: JSON.stringify({evento: 'apertura'})});
+document.getElementById('manda').onclick = async () => {
+  try {
+    const r = await fetch('/nav/api', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({testo: document.getElementById('msg').value})});
+    document.getElementById('esito').innerText = 'inviato ' + r.status;
+  } catch (e) { document.getElementById('esito').innerText = 'errore di invio'; }
+};
+</script></body></html>""",
+}
+
+
+async def nav_pagina(req):
+    pagina = _NAV.get(req.url.path)
+    if pagina is None:
+        return HTMLResponse("<html><body>Non trovato</body></html>", status_code=404)
+    return HTMLResponse(pagina)
+
+
+async def nav_cerca(req):
+    return HTMLResponse(
+        f"<html><head><title>Risultati</title></head><body>Risultati per: {req.query_params.get('q', '')}</body></html>"
+    )
+
+
+async def nav_ricevi(req):
+    corpo = (await req.body()).decode()
+    NAV_RICEVUTI.append((req.url.path, corpo))
+    if req.url.path == "/nav/accedi":
+        return HTMLResponse("<html><head><title>Area riservata</title></head><body>Accesso eseguito</body></html>")
+    return JSONResponse({"ok": True})
+
+
+async def nav_cookie(req):
+    r = HTMLResponse("<html><head><title>cookie</title></head><body>impostato</body></html>")
+    r.set_cookie("sessione", "UTENTE-A")
+    return r
+
+
+async def nav_chi(req):
+    return HTMLResponse(
+        f"<html><head><title>chi</title></head><body>cookie: {req.cookies.get('sessione', 'nessuno')}</body></html>"
+    )
+
+
 web_app = Starlette(
     routes=[
+        Route("/nav/cerca", nav_cerca),
+        Route("/nav/cookie", nav_cookie),
+        Route("/nav/chi", nav_chi),
+        Route("/nav/accedi", nav_ricevi, methods=["POST"]),
+        Route("/nav/api", nav_ricevi, methods=["POST"]),
+        Route("/nav/telemetria", nav_ricevi, methods=["POST"]),
+        Route("/nav/{p:path}", nav_pagina),
         Route("/articolo", articolo),
         Route("/img/pasta.png", img),
         Route("/doc.pdf", pdf),

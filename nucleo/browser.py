@@ -69,14 +69,7 @@ class BrowserManager:
                     f"aggiornato). L'amministratore deve eseguire: {comando}"
                 )
             raise
-        ctx_opts: dict[str, Any] = dict(
-            user_agent=USER_AGENT,
-            viewport={"width": 1366, "height": 900},
-            locale="it-IT",
-            timezone_id=TZ_NAME,
-            accept_downloads=False,
-            extra_http_headers={"Accept-Language": "it-IT,it;q=0.9,en;q=0.8"},
-        )
+        ctx_opts = self._opzioni_contesto()
         if self._stato_file.is_file():
             ctx_opts["storage_state"] = str(self._stato_file)
         try:
@@ -84,10 +77,31 @@ class BrowserManager:
         except Exception:
             ctx_opts.pop("storage_state", None)
             self._context = await self._browser.new_context(**ctx_opts)
-        await self._context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
-        await self._context.route("**/*", self._filtro_richieste)
+        await self._prepara_contesto(self._context)
         logger.info("Sessione browser pronta.")
         return self._context
+
+    @staticmethod
+    def _opzioni_contesto() -> dict[str, Any]:
+        return dict(
+            user_agent=USER_AGENT,
+            viewport={"width": 1366, "height": 900},
+            locale="it-IT",
+            timezone_id=TZ_NAME,
+            accept_downloads=False,
+            extra_http_headers={"Accept-Language": "it-IT,it;q=0.9,en;q=0.8"},
+        )
+
+    async def _prepara_contesto(self, ctx: "BrowserContext") -> None:
+        await ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
+        await ctx.route("**/*", self._filtro_richieste)  # anti-SSRF su ogni richiesta della pagina
+
+    async def contesto_isolato(self) -> "BrowserContext":
+        """Contesto separato (cookie e storage propri), mai salvato su disco: va chiuso da chi lo crea."""
+        await self.contesto()  # avvia il browser se serve
+        ctx = await self._browser.new_context(**self._opzioni_contesto())
+        await self._prepara_contesto(ctx)
+        return ctx
 
     @staticmethod
     async def _filtro_richieste(route) -> None:

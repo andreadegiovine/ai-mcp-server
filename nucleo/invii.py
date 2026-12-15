@@ -15,7 +15,7 @@ from nucleo.manutenzione import scrivi_registro
 from nucleo.rete import controlla_url, http_get
 from nucleo.server import UserError, client_supporta_moduli
 from nucleo.utilita import now
-from nucleo.workspace import percorso_workspace
+from nucleo.workspace import cartella_lavoro, percorso_workspace
 
 ALLEGATI_MAX_MB = env_int("ALLEGATI_MAX_MB", 20)
 
@@ -84,9 +84,11 @@ async def chiedi_conferma(
     )
 
 
-def controlla_allegati(allegati: list[str], base: Path | None = None) -> list[str]:
-    """Verifica gli allegati: gli URL restano tali, i file locali diventano percorsi assoluti nel workspace."""
+def controlla_allegati(allegati: list[str], id_conversazione: str | None) -> list[str]:
+    """Verifica gli allegati: gli URL restano tali, i file locali diventano percorsi assoluti nella cartella
+    della conversazione (l'ID serve solo se ci sono file locali)."""
     puliti = []
+    base = None
     for a in allegati[:10]:
         a = str(a).strip()
         if not a:
@@ -94,6 +96,7 @@ def controlla_allegati(allegati: list[str], base: Path | None = None) -> list[st
         if a.startswith(("http://", "https://")):
             controlla_url(a)
         else:
+            base = base or cartella_lavoro(id_conversazione)
             p = percorso_workspace(a, base)
             if not p.is_file():
                 raise UserError(f"Allegato non trovato nel workspace: {a}")

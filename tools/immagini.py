@@ -13,7 +13,7 @@ from nucleo.configurazione import logger
 from nucleo.link_file import markdown_file
 from nucleo.rete import http_get, immagine_a_contenuto, url_consentito
 from nucleo.server import UserError, tool
-from nucleo.workspace import IdConversazione, cartella_lavoro, percorso_workspace, relativo
+from nucleo.workspace import IdConversazioneFacoltativo, cartella_lavoro, percorso_workspace, relativo
 
 try:
     from ddgs import DDGS
@@ -155,18 +155,20 @@ async def cerca_immagini(query: str, numero: int = 4, mostra_anteprime: bool = T
     description=(
         "Scarica un'immagine da un URL (o da un file nel workspace) e te la mostra, così puoi descriverla "
         "o analizzarla. Restituisce anche il markdown per mostrarla all'utente."
-        " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        " I file locali si cercano nella cartella della conversazione (id_conversazione)."
     ),
     read_only=True,
     annunci=[
         "Guardo l'immagine…",
         "Analizzo l'immagine…",
         "Osservo l'immagine…",
-        "Dò un'occhiata all'immagine…",
+        "Do un'occhiata all'immagine…",
         "Esamino l'immagine…",
     ],
 )
-async def vedi_immagine(sorgente: str, id_conversazione: IdConversazione = None, ctx: Context | None = None) -> list:
+async def vedi_immagine(
+    sorgente: str, id_conversazione: IdConversazioneFacoltativo = None, ctx: Context | None = None
+) -> list:
     sorgente = sorgente.strip()
     if sorgente.startswith(("http://", "https://")):
         dati, headers, finale = await asyncio.to_thread(http_get, sorgente, max_bytes=15 * 1024 * 1024)

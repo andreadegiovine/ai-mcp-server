@@ -54,6 +54,7 @@ from nucleo.utilita import now
 from tools.calendario_google import GOOGLE_SCOPES, GOOGLE_TOKEN_FILE
 from tools.home_assistant import HASS_TOKEN
 from tools.musica import LETTORE
+from tools.navigazione_web import chiudi_tutte as chiudi_navigazione
 from tools.terminale import PROCESSI
 from tools.timer import TIMER
 
@@ -142,6 +143,8 @@ async def arresto() -> None:
     PROCESSI.termina_tutti()
     with contextlib.suppress(Exception):
         await LETTORE.chiudi()
+    with contextlib.suppress(Exception):
+        await chiudi_navigazione()
     with contextlib.suppress(Exception):
         await BROWSER.chiudi()
 

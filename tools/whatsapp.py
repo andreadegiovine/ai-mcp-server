@@ -20,7 +20,7 @@ from nucleo.invii import (
 )
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import tronca
-from nucleo.workspace import IdConversazione, cartella_lavoro
+from nucleo.workspace import IdConversazioneFacoltativo
 from tools.rubrica import RE_TELEFONO, risolvi_destinatario, telefono_leggibile
 
 OPENWA_URL = env_str("OPENWA_URL").rstrip("/")
@@ -101,13 +101,13 @@ async def invia_whatsapp(
     testo: str = "",
     immagini: list[str] | str | None = None,
     codice_conferma: str = "",
-    id_conversazione: IdConversazione = None,
+    id_conversazione: IdConversazioneFacoltativo = None,
     ctx: Context | None = None,
 ) -> str:
     if codice_conferma.strip():
         dati = prendi_attesa(codice_conferma, "whatsapp")
     else:
-        lista = await asyncio.to_thread(controlla_allegati, lista_testi(immagini), cartella_lavoro(id_conversazione))
+        lista = await asyncio.to_thread(controlla_allegati, lista_testi(immagini), id_conversazione)
         if not testo.strip() and not lista:
             raise UserError("Indica il testo del messaggio e/o le immagini da inviare.")
         numero, chiave, messaggio = await asyncio.to_thread(risolvi_destinatario, destinatario, "telefono")

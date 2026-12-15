@@ -62,6 +62,7 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 | `vedi_immagine` | Mostra al modello un'immagine da un URL o dal workspace |
 | `screenshot_pagina` | Screenshot di una pagina web, restituito come immagine e salvato nel workspace |
 | `scarica_file` | Scarica un file nel workspace, con limite di dimensione |
+| `naviga_apri` / `naviga_azione` / `naviga_stato` / `naviga_chiudi` | Navigazione interattiva come un utente (clic, campi, tasti, indietro), con una sessione che resta aperta tra le chiamate; inviare dati a un sito richiede conferma. Vedi [Navigazione interattiva](#navigazione-interattiva) |
 
 ### Workspace (terminale e file)
 | Tool | Cosa fa |
@@ -116,7 +117,7 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 
 - **Protocollo:** MCP *Streamable HTTP*, montato sulla **root `/`**, non su `/mcp`. Così si evita il bug di OpenWebUI che toglie lo slash finale dagli URL e produce un redirect 307 seguito da un 404. Di default il server usa sessioni e risposte in streaming, necessarie per i moduli interattivi (vedi [Domande all'utente](#domande-allutente)); con `ENABLE_ELICITATION=false` torna alla modalità senza sessione con risposte JSON (`stateless_http` + `json_response`).
 - **Concorrenza:** tutti i tool sono asincroni. Le chiamate bloccanti (HTTP verso le API, yt-dlp, Google API) girano in thread separati, quindi una richiesta lenta non ferma le altre.
-- **Browser:** una sessione Chromium persistente gestita da Playwright. I cookie, ad esempio il consenso di Google, vengono salvati in `data/browser_state.json`. Ogni richiesta apre la propria pagina, fino a `BROWSER_MAX_PAGES` pagine in parallelo, e il browser si riavvia da solo se va in crash.
+- **Browser:** una sessione Chromium persistente gestita da Playwright. I cookie, ad esempio il consenso di Google, vengono salvati in `data/browser_state.json`. Ogni richiesta apre la propria pagina, fino a `BROWSER_MAX_PAGES` pagine in parallelo, e il browser si riavvia da solo se va in crash. La [navigazione interattiva](#navigazione-interattiva) usa invece un contesto separato per ogni conversazione, che non viene salvato.
 - **Gestione degli errori:** ogni tool restituisce un messaggio leggibile dal modello, ad esempio "⚠️ Entità inesistente, usa hass_cerca_entita", invece di un traceback.
 - **Ciclo di vita:** all'avvio vengono ripristinati i timer e parte il monitor della musica. Allo spegnimento si chiudono browser e processi in background.
 - **Endpoint `/health`:** risponde senza autenticazione con lo stato, la versione (commit) e il numero di tool.
@@ -322,7 +323,10 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | `WEB_ALLOW_PRIVATE_URLS` | `false` | Permette ai tool web di aprire indirizzi della rete locale. Attenzione: rischio SSRF |
 | `CHROMIUM_PATH` | – | Eseguibile Chromium alternativo |
 | `BROWSER_PROXY` | `HTTPS_PROXY` | Proxy per il browser |
-| `BROWSER_MAX_PAGES` | `3` | Pagine aperte in parallelo |
+| `BROWSER_MAX_PAGES` | `3` | Pagine aperte in parallelo dagli strumenti web (esclusa la navigazione interattiva) |
+| `NAVIGA_MAX_PAGINE` | `3` | Sessioni di [navigazione interattiva](#navigazione-interattiva) aperte in tutto; oltre il limite si chiude la meno recente |
+| `NAVIGA_TIMEOUT_INATTIVITA` | `10` | Minuti di inattività dopo i quali una sessione di navigazione si chiude da sola |
+| `NAVIGA_TESTO_CHARS` | `4000` | Caratteri di testo della pagina restituiti dopo ogni azione di navigazione |
 | `WEB_CHUNK_CHARS` | `8000` | Dimensione di ciascuna parte in `leggi_pagina_web` |
 | `METEO_DEFAULT_LOCALITA` | – | Località usata se il modello non ne indica una |
 
@@ -604,13 +608,15 @@ Consigli:
 
 ## Cartelle per conversazione
 
-Tutti gli strumenti che usano il workspace accettano un ID di conversazione facoltativo. Se c'è, lavorano in `data/workspace/<id>/`, che viene creata se non esiste. Così i file di una chat non si mescolano con quelli delle altre. Gli strumenti interessati sono `terminale_esegui`, `terminale_processi`, `esegui_python`, `file_*`, `scarica_file`, `screenshot_pagina`, `vedi_immagine` e, per gli allegati locali, `invia_email` e `invia_whatsapp`.
+Ogni conversazione lavora nella propria cartella, `data/workspace/<id>/`, che viene creata se non esiste. Così i file di una chat non si mescolano con quelli delle altre, e tutti gli strumenti partono dallo stesso punto: un repository clonato dal terminale si ritrova con `file_leggi`, `github_commit` e gli altri strumenti della stessa conversazione.
+
+L'ID è **obbligatorio** per `terminale_esegui`, `terminale_processi`, `esegui_python`, `ambiente_installa`, `file_*`, `github_*` (clone, stato, commit, push), `scarica_file`, `screenshot_pagina`, `link_file` e `naviga_*`. Nello schema dei tool è un campo richiesto. Se il modello lo omette, lo strumento non fa nulla e risponde chiedendo di ripetere la chiamata con l'ID. Per `invia_email`, `invia_whatsapp` e `vedi_immagine` l'ID serve solo quando si indicano file locali.
 
 - I percorsi relativi partono dalla cartella della conversazione, e non si può uscirne: `../` e i symlink verso l'esterno vengono rifiutati.
-- Il terminale parte da quella cartella, e la variabile `$WORKSPACE` punta lì.
-- Senza ID, gli strumenti lavorano nella radice del workspace, come prima.
+- Il terminale parte da quella cartella, e la variabile `$WORKSPACE` punta lì. Con la sandbox attiva, i comandi non vedono il resto del workspace.
+- Non esiste più un lavoro "nella radice del workspace": prima, una chiamata senza ID finiva lì, e i file non si ritrovavano poi con l'ID.
 
-L'ID lo passa il modello nel parametro `id_conversazione`, e deve usare lo stesso valore per tutta la conversazione.
+L'ID lo passa il modello nel parametro `id_conversazione`, e deve usare lo stesso valore in tutte le chiamate della conversazione. Le istruzioni del server lo ricordano al modello.
 
 
 ---
@@ -721,6 +727,21 @@ L'agente può clonare un repository, modificarlo, fare commit e push, e aprire p
 
 ---
 
+## Navigazione interattiva
+
+`leggi_pagina_web` apre una pagina, ne estrae il testo e la chiude. Gli strumenti `naviga_*` invece tengono la pagina aperta tra una chiamata e l'altra, così l'agente può usare un sito come una persona: `naviga_apri` apre l'indirizzo, `naviga_azione` clicca, scrive nei campi, preme tasti, torna indietro o scorre, `naviga_stato` mostra dove si trova (anche con uno screenshot), `naviga_chiudi` chiude. Dopo ogni azione l'agente riceve URL, titolo, testo della pagina ed elenco degli elementi cliccabili.
+
+- **Una sessione per conversazione:** ogni `id_conversazione` ha un contesto del browser separato, con cookie e login propri. Non si mescolano tra conversazioni né con gli altri strumenti web, e non vengono mai salvati su disco: chiusa la sessione, spariscono.
+- **Chiusura automatica:** una sessione inattiva per `NAVIGA_TIMEOUT_INATTIVITA` minuti (default 10) viene chiusa da un controllo che gira ogni minuto. Le sessioni aperte sono al massimo `NAVIGA_MAX_PAGINE` (default 3): oltre si chiude la meno recente.
+- **Conferma prima di inviare dati:** l'agente può cercare, cliccare link e compilare campi liberamente, ma non può spedire dati a un sito senza il tuo sì. Viene chiesta conferma quando:
+  - un clic o un Invio spedirebbero un modulo in POST (login, registrazioni, ordini, commenti);
+  - la pagina prova a inviare, con una richiesta diversa da GET, un testo che l'agente ha scritto in un campo (i siti moderni lo fanno con `fetch`).
+
+  La conferma funziona come per email e WhatsApp: con il modulo interattivo se il client lo supporta, altrimenti l'agente ti fa la domanda e richiama lo strumento con un codice monouso. L'anteprima mostra il sito e i campi compilati, con le password nascoste. Le ricerche (moduli in GET) non chiedono conferma. Ogni invio confermato finisce in `invii.log`.
+- **Sicurezza di rete:** valgono le stesse regole degli altri strumenti web: solo http e https, nessun indirizzo della rete locale, controllo su ogni richiesta della pagina.
+
+---
+
 ## Echo (bridge vocale)
 
 Con [ai-echo-dot-bridge](https://github.com/andreadegiovine/ai-echo-dot-bridge) gli Echo diventano la voce dell'agente su llama.cpp, e sono anche l'unico canale per timer, sveglie e musica. Basta impostare nelle [variabili fisse](#variabili-fisse) `ECHO_BRIDGE_URL` (e `ECHO_BRIDGE_TOKEN` se nel bridge è impostato `API_TOKEN`) e riavviare: `python mcp_server.py --check` mostra gli Echo trovati.
@@ -739,6 +760,12 @@ Con [ai-echo-dot-bridge](https://github.com/andreadegiovine/ai-echo-dot-bridge) 
 - **"Non disturbare":** il bridge scarta gli annunci; il server li lascia allora come notifica (anello giallo), che si ascolta più tardi. Timer e sveglie suonano comunque.
 - **URL di YouTube:** valgono solo per l'IP pubblico che li ha ricavati: server e bridge devono uscire su internet dalla stessa connessione.
 - **Rete:** se usi il [firewall del container](#firewall-del-container), consenti l'uscita verso l'IP del bridge sulla porta 8124.
+
+### Annunci vocali
+
+Ogni strumento dichiara alcune frasi brevi da dire a voce prima di usarlo ("Cerco su internet…", "Preparo il push…"). Il server le pubblica nella lista degli strumenti (`tools/list`), nel campo `_meta` di ogni strumento sotto la chiave `announcements`: `_meta` è il campo previsto da MCP per i metadati aggiuntivi, la chiave è una convenzione di questo progetto. Un client che non la conosce la ignora.
+
+Le frasi vanno dette da chi esegue le chiamate agli strumenti, cioè il proxy di llama.cpp, scegliendone una a caso. Oggi né il proxy né il bridge le leggono ancora. Per gli strumenti che chiedono conferma (push, pull request, eliminazione di eventi, comandi a serrature e cancelli) le frasi dicono "Preparo…", perché vengono dette anche alla prima chiamata, quando l'azione non è ancora avvenuta.
 
 ---
 
@@ -776,7 +803,7 @@ I tool accettano date come `oggi`, `domani 15:00`, `18/11/2026 15:30` o in forma
 
 ### Il terminale gira in una sandbox
 `terminale_esegui`, `esegui_python` e i processi in background eseguono comandi veri. Per impedire che l'agente esca dal workspace, ogni comando gira in una sandbox [bubblewrap](https://github.com/containers/bubblewrap), dove esistono solo:
-- la **cartella di lavoro**, in lettura e scrittura: il workspace oppure, con `id_conversazione`, solo la cartella della conversazione;
+- la **cartella di lavoro**, in lettura e scrittura: solo la cartella della conversazione (`id_conversazione`);
 - **in sola lettura**: i programmi di sistema (`/usr`), `/etc` (senza `/etc/mcp-server`) e l'interprete Python del server con le sue librerie;
 - una `/tmp` temporanea, cancellata a fine comando, e la home persistente dell'agente (`/home/agente`);
 - un **ambiente ridotto al minimo**: lingua, fuso orario, certificati e proxy. Nessuna variabile del `.env` o delle variabili fisse arriva ai comandi, nemmeno quelle non segrete (repository autorizzati, indirizzi di Home Assistant, OpenWA o del bridge, utente SMTP...).
@@ -886,7 +913,7 @@ pytest riporta un test per ogni area (web, GitHub, Home Assistant, sandbox, docu
 
 A ogni push GitHub Actions esegue lint (`ruff`), formattazione e tutta la suite su Python 3.11 e 3.12 ([`.github/workflows/test.yml`](.github/workflows/test.yml)); lo stato è nel badge in cima a questo README.
 
-Copre 266 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (creazione, confinamento, terminale, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), Google Calendar (con un servizio simulato) e il parsing di date e durate.
+Copre 309 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, Google Calendar (con un servizio simulato) e il parsing di date e durate.
 
 Richiede Chromium per Playwright. Se sono installati LibreOffice e tesseract, vengono provati anche i vecchi formati Office, gli OpenDocument e l'OCR; altrimenti quei test vengono saltati. Se Playwright non trova il browser, imposta `CHROMIUM_PATH`.
 

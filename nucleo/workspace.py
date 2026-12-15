@@ -14,13 +14,23 @@ from nucleo.server import FUNZIONALITA, UserError
 # Strumenti che usano il workspace (terminale, file, download): ENABLE_TERMINAL=false li disattiva tutti
 FUNZIONALITA["terminal"] = env_bool("ENABLE_TERMINAL", True)
 
-# Parametro comune dei tool che usano il workspace (vedi cartella_lavoro)
+# Parametro comune dei tool che usano il workspace (vedi cartella_lavoro). Il decoratore 'tool' lo segna come
+# obbligatorio nello schema: ogni conversazione lavora sempre nella propria cartella, mai nella radice.
 IdConversazione = Annotated[
     str | None,
     Field(
-        description="ID della conversazione corrente (facoltativo). Se indicato, i file vengono letti e scritti "
-        "nella sottocartella del workspace con questo nome, creata se non esiste. Usa sempre lo "
-        "stesso ID per tutta la conversazione."
+        description="ID della conversazione corrente (obbligatorio). File, terminale e download lavorano nella "
+        "sottocartella del workspace con questo nome, creata se non esiste. Usa lo stesso ID in tutte le "
+        "chiamate della conversazione, altrimenti i file non si ritrovano."
+    ),
+]
+
+# Variante per i tool che usano la cartella solo per i file locali (allegati, immagini da guardare)
+IdConversazioneFacoltativo = Annotated[
+    str | None,
+    Field(
+        description="ID della conversazione corrente: obbligatorio solo se indichi file del workspace, "
+        "che vengono cercati nella cartella di questa conversazione."
     ),
 ]
 
@@ -125,14 +135,17 @@ def percorso_workspace(p: str, base: Path | None = None) -> Path:
 _RE_ID_CONV = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
 
 
-def cartella_lavoro(id_conversazione: str | None = None) -> Path:
+def cartella_lavoro(id_conversazione: str | None) -> Path:
     """
-    Cartella in cui lavorano i tool: la sottocartella della conversazione (creata se non esiste) oppure,
-    senza ID, la radice del workspace.
+    Cartella in cui lavorano i tool: la sottocartella della conversazione, creata se non esiste. L'ID è
+    obbligatorio, così terminale, file e download partono sempre dalla stessa cartella.
     """
     cid = (id_conversazione or "").strip()
     if not cid:
-        return WORKSPACE_DIR
+        raise UserError(
+            "Manca id_conversazione: ripeti la chiamata indicando l'ID della conversazione, lo stesso usato "
+            "nelle altre chiamate. Ogni conversazione lavora nella propria cartella."
+        )
     if not _RE_ID_CONV.match(cid) or ".." in cid:
         raise UserError(f"ID conversazione non valido: '{cid[:60]}' (ammessi lettere, numeri, '-', '_' e '.').")
     cartella = WORKSPACE_DIR / cid

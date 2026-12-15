@@ -14,7 +14,7 @@ from nucleo.workspace import IdConversazione, cartella_lavoro, percorso_workspac
         "Crea un link per mostrare nella chat o scaricare un file del workspace (immagini, grafici, PDF, documenti "
         "creati o scaricati). Restituisce il markdown da scrivere nella risposta: per le immagini ![...](...), per "
         "gli altri file [...](...). Non scrivere mai nella risposta un percorso locale: il client non può aprirlo."
-        " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        " Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     read_only=True,

@@ -1,6 +1,7 @@
 """Istanza del server MCP, decoratore dei tool e gestione uniforme degli errori."""
 
 import functools
+import inspect
 import time
 import traceback
 
@@ -23,7 +24,9 @@ ISTRUZIONI = """Sei un assistente con accesso a strumenti reali.
   link_file: non scrivere mai un percorso locale come link, il client non può aprirlo.
 - Per Home Assistant: trova prima l'entity_id con hass_cerca_entita, poi leggi o controlla.
   Per serrature, allarmi, garage o cancelli chiedi SEMPRE conferma esplicita all'utente prima di usare conferma=true.
-- Il workspace (terminale e file) è una cartella dedicata: lavora lì dentro.
+- Il workspace (terminale e file) è una cartella dedicata: lavora lì dentro. Passa sempre lo stesso
+  id_conversazione a tutti gli strumenti della conversazione: file, terminale, GitHub e download partono
+  tutti dalla cartella di quella conversazione.
 - Salva nella memoria le preferenze stabili dell'utente quando le comunica.
 - Rispondi sempre in italiano, senza inserire parole di altre lingue."""
 
@@ -104,10 +107,28 @@ def tool(
             meta={"announcements": annunci or [ANNUNCIO_DEFAULT]},
             structured_output=False,
         )(wrapper)
+        _id_conversazione_obbligatorio(name, fn)
         REGISTERED_TOOLS.append(name)
         return wrapper
 
     return deco
+
+
+def _id_conversazione_obbligatorio(name: str, fn) -> None:
+    """Nello schema del tool segna id_conversazione come obbligatorio, se il tool lo richiede sempre."""
+    from nucleo.workspace import IdConversazione
+
+    p = inspect.signature(fn).parameters.get("id_conversazione")
+    if p is None or p.annotation is not IdConversazione:
+        return
+    schema = mcp._tool_manager.get_tool(name).parameters
+    vecchia = schema.get("properties", {}).get("id_conversazione", {})
+    schema["properties"]["id_conversazione"] = {
+        "type": "string",
+        "title": vecchia.get("title", "Id Conversazione"),
+        "description": vecchia.get("description", ""),
+    }
+    schema["required"] = [*schema.get("required", []), "id_conversazione"]
 
 
 def client_supporta_moduli(ctx: Context | None) -> bool:

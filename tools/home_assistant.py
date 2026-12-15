@@ -459,7 +459,7 @@ async def hass_stato(entity_id: str) -> str:
     group="hass",
     read_only=True,
     annunci=[
-        "Dò un'occhiata a tutta la casa…",
+        "Do un'occhiata a tutta la casa…",
         "Faccio un riepilogo della casa…",
         "Verifico la situazione della casa…",
         "Controllo cosa succede in casa…",
@@ -664,11 +664,11 @@ def _richiede_conferma(entita: dict) -> bool:
     group="hass",
     destructive=True,
     annunci=[
-        "Eseguo l'azione…",
-        "Mando il comando…",
-        "Invio il comando…",
-        "Eseguo il comando…",
-        "Invio l'azione…",
+        "Preparo il comando…",
+        "Mi occupo del dispositivo…",
+        "Preparo l'azione…",
+        "Gestisco il dispositivo…",
+        "Lavoro sul dispositivo…",
     ],
 )
 async def hass_esegui_servizio(

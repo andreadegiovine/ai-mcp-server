@@ -20,7 +20,7 @@ from nucleo.invii import (
 )
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import tronca
-from nucleo.workspace import IdConversazione, cartella_lavoro
+from nucleo.workspace import IdConversazioneFacoltativo
 from tools.rubrica import risolvi_destinatario
 
 SMTP_HOST = env_str("SMTP_HOST")
@@ -99,7 +99,7 @@ async def invia_email(
     testo: str = "",
     allegati: list[str] | str | None = None,
     codice_conferma: str = "",
-    id_conversazione: IdConversazione = None,
+    id_conversazione: IdConversazioneFacoltativo = None,
     ctx: Context | None = None,
 ) -> str:
     if codice_conferma.strip():
@@ -115,9 +115,7 @@ async def invia_email(
             "chiave": chiave,
             "oggetto": (oggetto.strip() or "Messaggio dal tuo assistente")[:200],
             "testo": testo.strip(),
-            "allegati": await asyncio.to_thread(
-                controlla_allegati, lista_testi(allegati), cartella_lavoro(id_conversazione)
-            ),
+            "allegati": await asyncio.to_thread(controlla_allegati, lista_testi(allegati), id_conversazione),
         }
         frase = (
             f"Mando la mail a {indirizzo}?"

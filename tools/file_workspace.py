@@ -19,7 +19,7 @@ from tools.lettura_documenti import NOMI_TIPI, estrai_testo_documento, tipo_docu
         "documenti: PDF (con OCR per quelli scansionati, se disponibile), Word (.docx, .doc), Excel (.xlsx, .xls), "
         "PowerPoint (.pptx, .ppt), LibreOffice (.odt, .ods, .odp), RTF, EPUB, email (.eml), immagini (OCR) e "
         "archivi zip/tar (elenco dei file). Per file lunghi usa da_riga e num_righe."
-        " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        " Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     read_only=True,
@@ -78,7 +78,7 @@ def _righe_file(p, percorso: str) -> tuple[str, list[str] | None]:
     title="Scrivi file",
     description=(
         "Crea o sovrascrive un file di testo nel workspace (crea le cartelle mancanti). Con aggiungi=true accoda "
-        "al file esistente. Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        "al file esistente. Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     destructive=True,
@@ -117,7 +117,7 @@ async def file_scrivi(
         "Modifica un file del workspace sostituendo testo_vecchio (che deve comparire esattamente, una sola volta, "
         "spazi inclusi) con testo_nuovo. Con tutte_le_occorrenze=true sostituisce ogni occorrenza. "
         "Leggi prima il file con file_leggi."
-        " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        " Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     destructive=True,
@@ -166,12 +166,12 @@ async def file_modifica(
     title="Elenca file",
     description=(
         "Elenca file e cartelle del workspace. 'pattern' è un glob (es. '*.py', '**/*.md' per ricorsivo). "
-        "Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        "Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     read_only=True,
     annunci=[
-        "Dò un'occhiata alle cartelle…",
+        "Do un'occhiata alle cartelle…",
         "Elenco i file…",
         "Vedo cosa contiene…",
         "Controllo il contenuto della cartella…",
@@ -210,7 +210,7 @@ async def file_elenca(percorso: str = ".", pattern: str = "*", id_conversazione:
     title="Cerca nei file",
     description=(
         "Cerca un'espressione regolare nel contenuto dei file del workspace (come grep -rn). 'filtro_file' è un "
-        "glob (es. '*.py'). Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        "glob (es. '*.py'). Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     read_only=True,

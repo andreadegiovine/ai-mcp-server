@@ -12,6 +12,7 @@ Variabile opzionale: CHROMIUM_PATH=/percorso/chrome se Playwright non trova il s
 import asyncio
 import importlib.util
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -70,6 +71,7 @@ import tools.email_smtp as t_email  # noqa: E402
 import tools.immagini as t_img  # noqa: E402
 import tools.meteo as t_meteo  # noqa: E402
 import tools.musica as t_musica  # noqa: E402
+import tools.navigazione_web as t_nav  # noqa: E402
 import tools.ricerca_web as t_ricerca  # noqa: E402
 import tools.valute as t_valute  # noqa: E402
 import tools.whatsapp as t_wa  # noqa: E402
@@ -84,6 +86,8 @@ def patch_ovunque(nome, valore):
 
 # --- reindirizza le API esterne ai mock ---
 W = "http://127.0.0.1:18080"
+CONV_TEST = "test"  # conversazione usata dai test quando non ne indicano una
+SENZA_ID = object()  # segnaposto: chiama il tool senza id_conversazione
 t_meteo.OPEN_METEO_URL = W + "/forecast"
 t_meteo.OPEN_METEO_GEO_URL = W + "/geo"
 t_ricerca.GOOGLE_NEWS_RSS = W + "/rss"
@@ -300,7 +304,15 @@ async def esegui():
             titoli_sporchi = [t.title for t in tools.values() if not _re.fullmatch(r"[A-Za-zÀ-ÿ ]+", t.title or "")]
             check("titoli dei tool leggibili a voce (solo lettere e spazi)", not titoli_sporchi, titoli_sporchi)
             print("   tool:", len(tools))
-            call = lambda n, **a: s.call_tool(n, a)
+            # I tool del workspace richiedono id_conversazione: nei test, se manca, si usa la conversazione "test"
+            richiede_id = {n for n, t in tools.items() if "id_conversazione" in (t.inputSchema.get("required") or [])}
+
+            def call(n, **a):
+                if n in richiede_id and "id_conversazione" not in a:
+                    a["id_conversazione"] = CONV_TEST
+                elif a.get("id_conversazione") is SENZA_ID:
+                    a.pop("id_conversazione")
+                return s.call_tool(n, a)
 
             # --- generali ---
             sezione("generali")
@@ -481,7 +493,13 @@ async def esegui():
                 "Mando la mail a amministratore condominio all'indirizzo admin@condominio.it?" in t,
                 t,
             )
-            t = testo(await call("invia_email", destinatario="io", testo="x", allegati=["/etc/passwd"]))
+            t = testo(await call("invia_email", destinatario="io", testo="x", allegati=["note.txt"]))
+            check("email: allegato locale senza id_conversazione rifiutato", "Manca id_conversazione" in t, t)
+            t = testo(
+                await call(
+                    "invia_email", destinatario="io", testo="x", allegati=["/etc/passwd"], id_conversazione=CONV_TEST
+                )
+            )
             check("email: allegati fuori workspace bloccati", "fuori dal workspace" in t, t)
             t_email.SMTP_PASSWORD = "sbagliata"
             t = testo(await call("invia_email", destinatario="io", testo="prova"))
@@ -768,7 +786,7 @@ async def esegui():
             check("esegui_python", "2432902008176640000" in t, t)
             t = testo(await call("file_leggi", percorso="/etc/passwd"))
             check("file_leggi fuori workspace bloccato", "fuori dal workspace" in t, t)
-            os.symlink("/etc", DATA / "workspace" / "link_etc")
+            os.symlink("/etc", DATA / "workspace" / CONV_TEST / "link_etc")
             t = testo(await call("file_leggi", percorso="link_etc/passwd"))
             check("symlink verso esterno bloccato", "fuori dal workspace" in t, t)
 
@@ -793,8 +811,45 @@ async def esegui():
             )
             t = testo(await call("file_leggi", percorso="note.txt", id_conversazione="chat-123"))
             check("conv: lettura", "appunti chat 123" in t, t)
-            t = testo(await call("file_leggi", percorso="note.txt"))
-            check("conv: senza id si lavora nella radice", "non trovato" in t, t)
+            t = testo(await call("file_leggi", percorso="note.txt", id_conversazione="altra-chat"))
+            check("conv: un'altra conversazione non vede il file", "non trovato" in t, t)
+            senza_id = sorted(
+                n
+                for n in (
+                    "terminale_esegui",
+                    "esegui_python",
+                    "file_leggi",
+                    "file_scrivi",
+                    "github_clona",
+                    "scarica_file",
+                )
+                if n in tools and n not in richiede_id
+            )
+            check("conv: id_conversazione obbligatorio nello schema dei tool del workspace", not senza_id, senza_id)
+            facoltativo = [n for n in ("invia_email", "invia_whatsapp", "vedi_immagine") if n in richiede_id]
+            check("conv: id facoltativo per email, WhatsApp e immagini", not facoltativo, facoltativo)
+            for nome, argomenti in (
+                ("terminale_esegui", {"comando": "pwd"}),
+                ("file_leggi", {"percorso": "note.txt"}),
+                ("esegui_python", {"codice": "print(1)"}),
+            ):
+                t = testo(await call(nome, id_conversazione=SENZA_ID, **argomenti))
+                check(f"conv: {nome} senza id rifiutato con spiegazione", t.startswith("Manca id_conversazione"), t)
+            # Scenario segnalato: repository creato dal terminale, poi lavoro con gli strumenti dei file nella stessa cartella
+            t = testo(
+                await call(
+                    "terminale_esegui",
+                    comando="git init -q clonato && echo progetto > clonato/README.md && ls clonato",
+                    id_conversazione="chat-clone",
+                )
+            )
+            t2 = testo(await call("file_leggi", percorso="clonato/README.md", id_conversazione="chat-clone"))
+            t3 = testo(await call("file_elenca", percorso="clonato", id_conversazione="chat-clone"))
+            check(
+                "conv: repository creato dal terminale visibile ai tool dei file",
+                "README.md" in t and "non trovato" not in t2 and "README.md" in t3,
+                (t, t2, t3),
+            )
             t = testo(await call("file_elenca", id_conversazione="chat-123"))
             check(
                 "conv: elenco relativo alla cartella",
@@ -1777,6 +1832,141 @@ async def esegui():
     check("calendario elimina", "eliminato" in t and "ev0" not in Svc.ev.db, t)
     t = await t_cal.calendario_lista()
     check("calendario lista", "primary" in t, t)
+
+    # --- Navigazione interattiva (naviga_*): sessione persistente per conversazione ---
+    sezione("navigazione")
+    from mcp.types import ImageContent
+
+    def tn(res):
+        return res if isinstance(res, str) else "\n".join(getattr(c, "text", "") for c in res)
+
+    N = W + "/nav"
+    conv = "naviga-test"
+    t = tn(await t_nav.naviga_stato(id_conversazione=conv))
+    check("stato senza pagina aperta", "Nessuna pagina aperta" in t, t)
+    t = tn(await t_nav.naviga_azione(azione="indietro", id_conversazione=conv))
+    check("azione senza pagina aperta", "Nessuna pagina aperta" in t, t)
+    r = await t_nav.naviga_apri(url=N + "/", screenshot=True, id_conversazione=conv)
+    t = tn(r)
+    check("apri: URL, titolo e testo", "Titolo: Home" in t and "Benvenuto" in t, t)
+    check("apri con screenshot: immagine restituita", any(isinstance(c, ImageContent) for c in r), [type(c) for c in r])
+    t = tn(await t_nav.naviga_apri(url="ftp://esempio.com/file", id_conversazione=conv))
+    check("apri: schema non http/https rifiutato", "rifiutato" in t.lower(), t)
+    t = tn(await t_nav.naviga_apri(url="http://192.168.1.1/", id_conversazione=conv))
+    check("apri: rete locale rifiutata", "rifiutato" in t.lower() or "non consentit" in t.lower(), t)
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Vai a pagina 2", id_conversazione=conv))
+    check("clicca per testo: pagina 2", "/nav/pagina2" in t and "Sezione due" in t, t)
+    t = tn(await t_nav.naviga_azione(azione="indietro", id_conversazione=conv))
+    check("indietro", "Titolo: Home" in t, t)
+    t = tn(await t_nav.naviga_azione(azione="avanti", id_conversazione=conv))
+    check("avanti", "Sezione due" in t, t)
+    await t_nav.naviga_azione(azione="indietro", id_conversazione=conv)
+    await t_nav.naviga_azione(azione="scrivi", selettore='input[name="q"]', valore="ravioli", id_conversazione=conv)
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Cerca", id_conversazione=conv))
+    check("ricerca (modulo GET) senza conferma", "Risultati per: ravioli" in t, t)
+    await t_nav.naviga_azione(azione="indietro", id_conversazione=conv)
+    t = tn(await t_nav.naviga_azione(azione="scrivi", testo="cerca", valore="pizza", id_conversazione=conv))
+    check("scrivi per segnaposto", "Non trovo il campo" not in t, t)
+    t = tn(await t_nav.naviga_azione(azione="premi", valore="Enter", id_conversazione=conv))
+    check("Invio su modulo GET senza conferma", "Risultati per: pizza" in t, t)
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Elemento magico", id_conversazione=conv))
+    check("click su elemento assente: errore con candidati", "Non trovo un elemento" in t, t)
+    t = tn(await t_nav.naviga_azione(azione="salta", id_conversazione=conv))
+    check("azione sconosciuta", "non riconosciuta" in t, t)
+    t = tn(await t_nav.naviga_apri(url=N + "/inesistente", id_conversazione=conv))
+    check("HTTP 404: messaggio pulito", t.startswith("La pagina ha risposto con HTTP 404") and "UserError" not in t, t)
+
+    # modulo in POST: conferma obbligatoria, poi invio
+    await t_nav.naviga_apri(url=N + "/login", id_conversazione=conv)
+    t = tn(await t_nav.naviga_azione(azione="scrivi", testo="Nome dell'utente", valore="mario", id_conversazione=conv))
+    check("scrivi per etichetta con apostrofo", "Non trovo il campo" not in t, t)
+    await t_nav.naviga_azione(azione="scrivi", testo="password", valore="segreta99", id_conversazione=conv)
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Accedi", id_conversazione=conv))
+    m_conf = re.search(r"codice_conferma='([A-F0-9]+)'", t)
+    check(
+        "modulo POST: conferma richiesta, password nascosta, niente inviato",
+        m_conf and "utente: mario" in t and "segreta99" not in t and not mocks.NAV_RICEVUTI,
+        (t, mocks.NAV_RICEVUTI),
+    )
+    t = tn(await t_nav.naviga_azione(codice_conferma=m_conf.group(1) if m_conf else "x", id_conversazione=conv))
+    check(
+        "modulo POST inviato dopo la conferma",
+        "Accesso eseguito" in t and any(p == "/nav/accedi" and "utente=mario" in c for p, c in mocks.NAV_RICEVUTI),
+        (t, mocks.NAV_RICEVUTI),
+    )
+    t = tn(await t_nav.naviga_azione(codice_conferma=m_conf.group(1) if m_conf else "x", id_conversazione=conv))
+    check("codice di conferma usabile una volta sola", "non valido" in t, t)
+
+    # invio con fetch (pagina "moderna"): fermato finché l'utente non conferma; la telemetria passa
+    mocks.NAV_RICEVUTI.clear()
+    await t_nav.naviga_apri(url=N + "/app", id_conversazione=conv)
+    check(
+        "richieste senza dati scritti dall'agente non fermate",
+        any(p == "/nav/telemetria" for p, _ in mocks.NAV_RICEVUTI),
+    )
+    await t_nav.naviga_azione(azione="scrivi", testo="messaggio", valore="ciao dal test", id_conversazione=conv)
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Manda", id_conversazione=conv))
+    m_conf = re.search(r"codice_conferma='([A-F0-9]+)'", t)
+    check(
+        "fetch con i dati scritti: fermato e conferma richiesta",
+        m_conf and not any(p == "/nav/api" for p, _ in mocks.NAV_RICEVUTI),
+        (t, mocks.NAV_RICEVUTI),
+    )
+    t = tn(await t_nav.naviga_azione(codice_conferma=m_conf.group(1) if m_conf else "x", id_conversazione=conv))
+    check(
+        "fetch inviato dopo la conferma",
+        "inviato 200" in t and any(p == "/nav/api" and "ciao dal test" in c for p, c in mocks.NAV_RICEVUTI),
+        (t, mocks.NAV_RICEVUTI),
+    )
+
+    # cookie separati per conversazione e mai salvati su disco
+    await t_nav.naviga_apri(url=N + "/cookie", id_conversazione=conv)
+    t = tn(await t_nav.naviga_apri(url=N + "/chi", id_conversazione=conv))
+    check("cookie mantenuto nella stessa conversazione", "UTENTE-A" in t, t)
+    t = tn(await t_nav.naviga_apri(url=N + "/chi", id_conversazione="naviga-altra"))
+    check("cookie non visibile in un'altra conversazione", "cookie: nessuno" in t, t)
+    await t_nav.naviga_chiudi(id_conversazione="naviga-altra")
+
+    # due aperture insieme nella stessa conversazione: una sola pagina
+    await t_nav.naviga_chiudi(id_conversazione=conv)
+    await asyncio.gather(
+        t_nav.naviga_apri(url=N + "/", id_conversazione=conv), t_nav.naviga_apri(url=N + "/", id_conversazione=conv)
+    )
+    sess = t_nav._SESSIONI.get(t_nav._chiave(conv))
+    check("aperture concorrenti: una sola pagina", sess is not None and len(sess.contesto.pages) == 1)
+    t1 = tn(await t_nav.naviga_stato(id_conversazione=conv))
+    t2 = tn(await t_nav.naviga_stato(id_conversazione=conv))
+    check("sessione persistente tra le chiamate", "Titolo: Home" in t1 and t1 == t2, (t1, t2))
+    t = tn(await t_nav.naviga_stato(screenshot=True, id_conversazione=conv))
+    foto = list((n_cfg.WORKSPACE_DIR / conv / "screenshot").glob("naviga_*.png"))
+    check("screenshot nella cartella della conversazione", bool(foto), foto)
+    t = tn(await t_nav.naviga_chiudi(id_conversazione=conv))
+    check("chiudi", "chiusa" in t, t)
+    t = tn(await t_nav.naviga_stato(id_conversazione=conv))
+    check("dopo chiudi: nessuna pagina", "Nessuna pagina aperta" in t, t)
+
+    # limite di sessioni e chiusura automatica delle inattive (senza nuove chiamate)
+    originali = t_nav.NAVIGA_MAX_PAGINE, t_nav.NAVIGA_TIMEOUT_INATTIVITA, t_nav.INTERVALLO_PULIZIA
+    try:
+        t_nav.NAVIGA_MAX_PAGINE = 1
+        await t_nav.naviga_apri(url=N + "/", id_conversazione="naviga-a")
+        await t_nav.naviga_apri(url=N + "/", id_conversazione="naviga-b")
+        t = tn(await t_nav.naviga_stato(id_conversazione="naviga-a"))
+        check("limite sessioni: la più vecchia viene chiusa", "Nessuna pagina aperta" in t, t)
+        t_nav.NAVIGA_TIMEOUT_INATTIVITA, t_nav.INTERVALLO_PULIZIA = 0.01, 0.2
+        await t_nav.chiudi_tutte()
+        await t_nav.naviga_apri(url=N + "/", id_conversazione="naviga-b")
+        await asyncio.sleep(2)
+        check("sessioni inattive chiuse da sole", not t_nav._SESSIONI, list(t_nav._SESSIONI))
+    finally:
+        t_nav.NAVIGA_MAX_PAGINE, t_nav.NAVIGA_TIMEOUT_INATTIVITA, t_nav.INTERVALLO_PULIZIA = originali
+        await t_nav.chiudi_tutte()
+    stato_browser = DATA / "browser_state.json"
+    await n_browser.BROWSER.chiudi()
+    check(
+        "cookie della navigazione non salvati su disco",
+        not stato_browser.exists() or "UTENTE-A" not in stato_browser.read_text(),
+    )
 
     # --- Annunci vocali: ogni tool espone meta.announcements al client ---
     sezione("annunci")

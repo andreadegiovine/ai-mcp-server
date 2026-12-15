@@ -297,11 +297,11 @@ async def calendario_modifica_evento(
     group="calendar",
     destructive=True,
     annunci=[
-        "Elimino l'evento…",
-        "Rimuovo l'evento dall'agenda…",
-        "Cancello l'evento…",
-        "Tolgo l'evento dal calendario…",
-        "Cancello l'evento dal calendario…",
+        "Preparo la cancellazione dell'evento…",
+        "Mi occupo dell'evento da cancellare…",
+        "Controllo l'evento da eliminare…",
+        "Preparo l'eliminazione dall'agenda…",
+        "Gestisco la cancellazione…",
     ],
 )
 async def calendario_elimina_evento(event_id: str, conferma: bool = False, calendario: str = "") -> str:

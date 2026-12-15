@@ -6,19 +6,57 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-15 · Revisione della navigazione interattiva, degli annunci e delle cartelle di lavoro
+
+### Problemi trovati nella revisione dei commit dall'11 al 14 dicembre
+Riprodotti con uno script di prova prima di correggerli:
+- i cookie della navigazione erano condivisi tra le conversazioni e con gli altri strumenti web, e salvati su disco in `browser_state.json`
+- le sessioni inattive si chiudevano solo se la stessa conversazione richiamava lo strumento: le altre restavano aperte fino al riavvio
+- `naviga_apri(screenshot=true)` salvava lo screenshot ma non restituiva l'immagine; il testo della pagina veniva letto due volte a ogni azione
+- due aperture contemporanee nella stessa conversazione creavano due pagine, una mai chiusa
+- messaggi d'errore incartati due volte ("Azione non riuscita: UserError: …")
+- i test della navigazione non giravano in CI
+- (segnalato dall'utente) il terminale chiamato senza `id_conversazione` lavorava nella radice del workspace, dove gli strumenti dei file chiamati con l'ID non arrivano
+- l'agente poteva inviare moduli e dati a qualunque sito senza conferma
+- un apostrofo nel nome di un campo ("Nome dell'utente") rompeva la ricerca del campo
+- le pagine della navigazione si sommavano a quelle degli altri strumenti senza un limite documentato
+
+### Attività svolte
+- ✅ **Contesto del browser per conversazione**, mai salvato su disco; chiuso con la sessione
+- ✅ **Pulizia automatica** delle sessioni inattive ogni minuto; chiusura di tutte le sessioni allo spegnimento del server
+- ✅ **Screenshot restituito** da `naviga_apri`, una sola lettura della pagina per azione, creazione delle sessioni sotto lock, errori senza doppio messaggio
+- ✅ **Conferma obbligatoria prima di inviare dati a un sito**: clic o Invio su un modulo in POST (anteprima dei campi con password nascoste), oppure richiesta diversa da GET che contiene testo scritto dall'agente (siti con `fetch`); stesso meccanismo di email e WhatsApp (modulo interattivo o codice monouso), invii registrati in `invii.log`
+- ✅ **Ricerca dei campi** per etichetta, segnaposto, ruolo o nome senza costruire selettori a mano (apostrofi e virgolette funzionano); clic per ruolo o testo
+- ✅ `NAVIGA_MAX_PAGINE` portato a 3 e documentato come limite delle sole sessioni di navigazione, in aggiunta a `BROWSER_MAX_PAGES`
+- ✅ **Test della navigazione dentro la suite** (sezione `navigazione`, quindi anche in CI), con i casi riprodotti: cookie separati, pulizia automatica, screenshot, aperture concorrenti, conferma per moduli POST e `fetch`, codice monouso; tolto `tests/navigazione.py`
+- ✅ **Annunci**: frasi "Preparo…" per gli strumenti che chiedono conferma (push, pull request, eliminazione eventi, comandi di Home Assistant), "Dò" corretto in "Do", tolto "Pusho"
+- ✅ **Documentazione**: README (strumenti `naviga_*`, sezione Navigazione interattiva, variabili `NAVIGA_*`, Annunci vocali), `.env.example`, voci di questo registro corrette
+- ✅ **`id_conversazione` obbligatorio** per terminale, Python, file, GitHub, download, screenshot, link e navigazione (campo richiesto nello schema; senza ID lo strumento risponde chiedendo di ripetere la chiamata). Prima, una chiamata senza ID lavorava nella radice del workspace: un repository clonato dal terminale non si ritrovava poi con gli strumenti dei file chiamati con l'ID. Per email, WhatsApp e `vedi_immagine` l'ID serve solo con file locali
+- ✅ Test: **309/309 controlli superati**
+
+### Decisioni prese
+- Le ricerche (moduli in GET) e le richieste della pagina che non contengono testi scritti dall'agente (telemetria, caricamenti) non chiedono conferma: la conferma scatta solo quando partono dati scritti dall'agente o un modulo in POST
+- Niente più cartella di lavoro "radice": ogni chiamata parte dalla cartella della conversazione, così terminale e file non possono divergere
+- Limite noto: se una pagina invia in POST dati che l'agente non ha scritto (per esempio solo caselle spuntate) con `fetch`, la richiesta non viene fermata
+
+### Prossimi passi
+- ⏳ Proxy di llama.cpp: leggere `_meta.announcements` da `tools/list` e far dire una frase prima di ogni chiamata
+
+---
+
 ## 2026-12-12 · Annunci vocali per i client voice (`meta.announcements`)
 
 ### Obiettivo
-L'agente viene usato solo a voce tramite un proxy: prima di ogni chiamata a un tool Serve una frase breve pronunciata dall'Echo, così l'utente sa cosa sta facendo l'agente.
+L'agente si usa a voce tramite gli Echo (oltre che in chat con OpenWebUI): prima di ogni chiamata a un tool serve una frase breve pronunciata dall'Echo, così l'utente sa cosa sta facendo l'agente.
 
 ### Attività svolte
-- ✅ **Decoratore `@tool` con parametro `annunci`**: lista di frasi brevi passing al client nel campo standard MCP `meta.announcements` di `tools/list` (nessun formato personalizzato: il proxy legge i metadati con la lista dei tool)
+- ✅ **Decoratore `@tool` con parametro `annunci`**: lista di frasi brevi passate al client nel campo `_meta` di ogni tool in `tools/list`, sotto la chiave `announcements` (`_meta` è il campo standard di MCP per i metadati aggiuntivi, la chiave è una convenzione del progetto)
 - ✅ **Frasi per tutti i 57 tool**, approvate una a una (es. `cerca_online`: "Effettuo una ricerca online…", "Cerco sul web…"); fallback "Faccio una cosa…" per i tool senza annunci
 - ✅ **Nuovo test nella suite** (sezione `annunci`): ogni tool è esposto nel meta, ha annunci non vuoti e brevi, almeno due frasi distinte
 - ✅ Test: **260/260 controlli superati**
 
 ### Decisioni prese
-- Chiave del meta in inglese (`announcements`), conforme allo standard MCP; i client non-voci ignorano il campo
+- Chiave del meta in inglese (`announcements`); i client che non la conoscono la ignorano
 
 ---
 
@@ -28,7 +66,7 @@ L'agente viene usato solo a voce tramite un proxy: prima di ogni chiamata a un t
 Navigare come un utente reale (aprire pagine, cliccare, compilare campi, scorrere) mantenendo la sessione tra le chiamate, a differenza della sola lettura una tantum di `leggi_pagina_web`.
 
 ### Attività svolte
-- ✅ **Nuovo modulo `tools/navigazione_web.py`**: `naviga_apri` (apre un URL e restituisce testo + elementi interattivi), `naviga_azione` (clicca, scrivi, premi, indietro/avanti, aggiorna, scorri), `naviga_stato` e `naviga_chiudi`; sessione Playwright persistente per conversazione, chiusa automaticamente dopo 10 minuti di inattività (`NAVIGA_TIMEOUT_INATTIVITA`), max 5 pagine per sessione (`NAVIGA_MAX_PAGINE`)
+- ✅ **Nuovo modulo `tools/navigazione_web.py`**: `naviga_apri` (apre un URL e restituisce testo + elementi interattivi), `naviga_azione` (clicca, scrivi, premi, indietro/avanti, aggiorna, scorri), `naviga_stato` e `naviga_chiudi`; sessione Playwright persistente per conversazione, chiusa automaticamente dopo 10 minuti di inattività (`NAVIGA_TIMEOUT_INATTIVITA`), max 5 sessioni aperte in tutto (`NAVIGA_MAX_PAGINE`; dal 2026-12-15 il default è 3)
 - ✅ **Sicurezza ereditata dal modulo web**: solo http/https, blocco IP privati e redirect verso reti interne (anti-SSRF), cookie accettati al primo caricamento
 - ✅ **Test dedicati** (`tests/navigazione.py`, 24 controlli) su un piccolo sito web locale: apertura, click, compilazione campi, stato, chiusura
 - ✅ **Lint**: corrette le 4 segnalazioni `ruff` sul nuovo codice (import non usati, import Playwright su righe separate, template JS senza `%` format, variabile inutilizzata) e formattati i file

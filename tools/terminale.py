@@ -139,7 +139,7 @@ def _nome_vocale(comando: str) -> str:
         "apt e sudo non funzionano. Per Node.js, Python o Go usa ambiente_installa; altri strumenti installali "
         "senza root nella tua home persistente (~/.local/bin è nel PATH, npm install -g e pip in un venv "
         "funzionano e restano installati)."
-        " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        " Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     destructive=True,
@@ -210,7 +210,7 @@ async def terminale_processi(
 ) -> str:
     if azione == "lista":
         filtro = cartella_lavoro(id_conversazione)
-        jobs = {jid: j for jid, j in PROCESSI.jobs.items() if filtro == WORKSPACE_DIR or j.get("base") == str(filtro)}
+        jobs = {jid: j for jid, j in PROCESSI.jobs.items() if j.get("base") == str(filtro)}
         if not jobs:
             return "Nessun processo in background."
         righe = []
@@ -234,7 +234,7 @@ async def terminale_processi(
         "Esegue uno script Python (stesso interprete del server, con le librerie installate) nel workspace "
         "e restituisce l'output. Utile per calcoli complessi, analisi dati, conversioni, grafici "
         "(salva i file nel workspace). Usa print() per mostrare i risultati."
-        " Facoltativo: id_conversazione per lavorare nella cartella della conversazione."
+        " Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     destructive=True,
