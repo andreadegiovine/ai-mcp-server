@@ -16,6 +16,7 @@ import re
 import shutil
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1393,6 +1394,84 @@ async def esegui():
             check("hass panoramica", "Luci accese" in t and "Aree:" in t and "Sicurezza" in t, t)
             t = testo(await call("hass_storico", entity_id="sensor.temperatura_soggiorno", ore=6))
             check("hass storico numerico", "Min: 20" in t and "Max: 24.5" in t, t)
+            q = mocks.HISTORY_RICHIESTE[-1]
+            check(
+                "hass storico: unità di misura presente (niente no_attributes) e fine del periodo inviata",
+                "Min: 20 °C" in t and "no_attributes" not in q and "end_time" in q,
+                (t, q),
+            )
+            oggi = datetime.now(n_cfg.TZ).date()
+            tre_giorni_fa = (oggi - timedelta(days=3)).isoformat()
+            t = testo(await call("hass_storico", entity_id="sensor.temperatura_soggiorno", inizio=tre_giorni_fa))
+            ws = mocks.STATS_RICHIESTE[-1] if mocks.STATS_RICHIESTE else {}
+            check(
+                "hass storico: giorno passato senza dettaglio -> statistiche orarie",
+                "Nessun dato nello storico dettagliato" in t
+                and "un valore per ora" in t
+                and "Media:" in t
+                and "°C" in t
+                and ws.get("period") == "hour",
+                (t, ws),
+            )
+            fine_mese = oggi.replace(day=1) - timedelta(days=1)
+            inizio_mese = fine_mese.replace(day=1)
+            n_hist = len(mocks.HISTORY_RICHIESTE)
+            t = testo(
+                await call(
+                    "hass_storico",
+                    entity_id="sensor.energia_casa",
+                    inizio=inizio_mese.isoformat(),
+                    fine=fine_mese.isoformat(),
+                )
+            )
+            ws = mocks.STATS_RICHIESTE[-1]
+            atteso = sum(
+                r["change"]
+                for r in mocks._statistiche(
+                    "sensor.energia_casa",
+                    datetime.fromisoformat(ws["start_time"]),
+                    datetime.fromisoformat(ws["end_time"]),
+                    "day",
+                )
+            )
+            check(
+                "hass storico: consumo del mese scorso dalle statistiche giornaliere (totale in kWh)",
+                ws["period"] == "day"
+                and ws["statistic_ids"] == ["sensor.energia_casa"]
+                and f"Totale nel periodo: {round(atteso, 2):g} kWh" in t
+                and "Per giorno:" in t,
+                (t, ws),
+            )
+            check(
+                "hass storico: periodo lungo senza passare dallo storico dettagliato",
+                len(mocks.HISTORY_RICHIESTE) == n_hist,
+                mocks.HISTORY_RICHIESTE[n_hist:],
+            )
+            t = testo(
+                await call(
+                    "hass_storico",
+                    entity_id="sensor.temperatura_soggiorno",
+                    inizio=(oggi - timedelta(days=365)).isoformat(),
+                    fine="oggi",
+                )
+            )
+            check(
+                "hass storico: un anno -> statistiche mensili",
+                mocks.STATS_RICHIESTE[-1]["period"] == "month"
+                and "un valore per mese" in t
+                and "Per mese (media):" in t,
+                t,
+            )
+            t = testo(await call("hass_storico", entity_id="sensor.temperatura_soggiorno", ore=24 * 30))
+            check("hass storico: ore oltre i 7 giorni accettate", "ultime 720 ore" in t and "Statistiche" in t, t)
+            t = testo(await call("hass_storico", entity_id="light.cucina", inizio=inizio_mese.isoformat()))
+            check("hass storico: niente dati né statistiche -> spiegazione", "state_class" in t, t)
+            t = testo(await call("hass_storico", entity_id="sensor.energia_casa", fine="oggi"))
+            check("hass storico: fine senza inizio rifiutata", "indica anche 'inizio'" in t, t)
+            t = testo(await call("hass_storico", entity_id="sensor.energia_casa", inizio="domani"))
+            check("hass storico: periodo nel futuro rifiutato", "futuro" in t, t)
+            t = testo(await call("hass_storico", entity_id="sensor.energia_casa", inizio="ieri", fine="ieri"))
+            check("hass storico: 'ieri' = tutto il giorno", "un valore per ora" in t and "Totale nel periodo" in t, t)
             t = testo(await call("hass_servizi", dominio="homeassistant"))
             check("hass servizi filtra restart/reload", "restart" not in t and "reload" not in t and "turn_on" in t, t)
             t = testo(

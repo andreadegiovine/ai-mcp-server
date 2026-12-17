@@ -6,6 +6,27 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-17 · Storico di Home Assistant: periodi liberi e statistiche a lungo termine
+
+### Problemi trovati
+- `hass_storico` copriva al massimo le ultime 168 ore (7 giorni), sempre fino ad "adesso": niente periodi passati precisi
+- lo storico veniva chiesto con `no_attributes`, quindi Home Assistant non restituiva l'unità di misura e i valori uscivano senza "°C" o "kWh"; il mock dei test restituiva comunque gli attributi e nascondeva il difetto
+- le statistiche a lungo termine (conservate senza scadenza) non erano usate
+
+### Attività svolte
+- ✅ **Unità di misura**: tolto `no_attributes` (con `minimal_response` gli attributi arrivano solo nel primo punto); se manca, si legge dallo stato attuale
+- ✅ **Periodo libero**: parametri `inizio` e `fine` (date ISO, `18/11/2026 15:30`, `ieri`…), richiesta a Home Assistant con `end_time`; `ore` senza più il tetto di 168
+- ✅ **Statistiche a lungo termine** via API WebSocket (`recorder/statistics_during_period`): oltre `HASS_STORICO_DETTAGLIO_GIORNI` (7) giorni, o se il recorder non ha più i dati; un valore per ora, giorno o mese; totale del periodo e picco per i contatori, media/min/max per le misure
+- ✅ Nuova dipendenza `websockets` (requirements e lock)
+- ✅ Mock di Home Assistant più fedele (attributi secondo `no_attributes`/`minimal_response`, periodo, recorder di 5 ore) e WebSocket finto con le statistiche; 10 nuovi controlli
+- ✅ Test: **319/319 controlli superati**
+
+### Decisioni prese
+- Scelta automatica della fonte in base alla durata, senza un parametro in più per il modello
+- Periodo massimo 10 anni; elenchi limitati agli ultimi 62 valori
+
+---
+
 ## 2026-12-15 · Revisione della navigazione interattiva, degli annunci e delle cartelle di lavoro
 
 ### Problemi trovati nella revisione dei commit dall'11 al 14 dicembre

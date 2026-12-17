@@ -72,6 +72,7 @@ tzlocal==5.4.5
 uritemplate==4.2.0
 urllib3==2.8.0
 uvicorn==0.54.0
+websockets==17.4
 xlrd==2.0.2
 xlsxwriter==3.3.4
 yt-dlp==2026.11.23

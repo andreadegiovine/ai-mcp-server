@@ -4,12 +4,15 @@ import io
 import json
 import time
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from starlette.applications import Starlette
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket
 
 TOKEN = "test-token"
+ROMA = ZoneInfo("Europe/Rome")
 CALLS = []
 
 
@@ -54,6 +57,14 @@ STATES = {
             entity_picture="/api/camera_proxy/x?token=SEGRETISSIMO",
         ),
         _st("switch.caldaia", "on", friendly_name="Caldaia"),
+        _st(
+            "sensor.energia_casa",
+            "15230.4",
+            friendly_name="Energia Casa",
+            unit_of_measurement="kWh",
+            device_class="energy",
+            state_class="total_increasing",
+        ),
         _st("media_player.cucina", "idle", friendly_name="Speaker Cucina", volume_level=0.4),
         _st("weather.casa", "sunny", friendly_name="Meteo casa", temperature=18),
     ]
@@ -176,11 +187,19 @@ async def call(req):
     return JSONResponse(changed)
 
 
+HISTORY_RICHIESTE = []  # query string delle richieste allo storico dettagliato
+STATS_RICHIESTE = []  # richieste WebSocket delle statistiche a lungo termine
+
+
 async def history(req):
     if not _auth(req):
         return PlainTextResponse("401", 401)
-    eid = req.query_params["filter_entity_id"]
-    base = datetime.now(UTC) - timedelta(hours=5)
+    q = req.query_params
+    HISTORY_RICHIESTE.append(dict(q))
+    eid = q["filter_entity_id"]
+    inizio = datetime.fromisoformat(req.path_params["ts"])
+    fine = datetime.fromisoformat(q["end_time"]) if "end_time" in q else datetime.now(UTC)
+    base = datetime.now(UTC) - timedelta(hours=5)  # il recorder finto ha solo le ultime 5 ore
     pts = [
         {
             "entity_id": eid,
@@ -189,8 +208,75 @@ async def history(req):
             "attributes": {"unit_of_measurement": "°C"},
         }
         for i in range(10)
+        if inizio <= base + timedelta(minutes=30 * i) <= fine
     ]
-    return JSONResponse([pts])
+    # Come Home Assistant: no_attributes toglie gli attributi; minimal_response li lascia solo al primo punto
+    for i, pt in enumerate(pts):
+        if "no_attributes" in q or ("minimal_response" in q and i > 0):
+            pt.pop("attributes")
+    return JSONResponse([pts] if pts else [])
+
+
+def _statistiche(eid, inizio, fine, periodo):
+    """Statistiche finte: energia (contatore, 'change') e temperatura (misura, mean/min/max)."""
+    passo = {"hour": timedelta(hours=1), "day": timedelta(days=1)}.get(periodo)
+    righe, t = [], inizio
+    while t < fine:
+        if periodo == "month":  # come Home Assistant: mesi nel fuso orario locale
+            loc = t.astimezone(ROMA)
+            succ = (loc.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        else:
+            succ = t + passo
+        g = t.day
+        if eid == "sensor.energia_casa":
+            righe.append({"start": t.timestamp() * 1000, "end": succ.timestamp() * 1000, "change": 10.0 + g % 3})
+        elif eid == "sensor.temperatura_soggiorno":
+            righe.append(
+                {
+                    "start": t.timestamp() * 1000,
+                    "end": succ.timestamp() * 1000,
+                    "mean": 20.0 + g % 5,
+                    "min": 18.0 + g % 5,
+                    "max": 23.0 + g % 5,
+                }
+            )
+        t = succ
+    return righe
+
+
+async def hass_websocket(ws: WebSocket):
+    await ws.accept()
+    await ws.send_json({"type": "auth_required", "ha_version": "2026.12.0"})
+    auth = await ws.receive_json()
+    if auth.get("access_token") != TOKEN:
+        await ws.send_json({"type": "auth_invalid", "message": "Invalid access token"})
+        await ws.close()
+        return
+    await ws.send_json({"type": "auth_ok", "ha_version": "2026.12.0"})
+    while True:
+        try:
+            msg = await ws.receive_json()
+        except Exception:
+            return
+        STATS_RICHIESTE.append(msg)
+        if msg.get("type") != "recorder/statistics_during_period":
+            await ws.send_json(
+                {
+                    "id": msg.get("id"),
+                    "type": "result",
+                    "success": False,
+                    "error": {"code": "unknown_command", "message": "Unknown command."},
+                }
+            )
+            continue
+        inizio = datetime.fromisoformat(msg["start_time"])
+        fine = datetime.fromisoformat(msg["end_time"])
+        risultato = {}
+        for eid in msg["statistic_ids"]:
+            righe = _statistiche(eid, inizio, fine, msg["period"])
+            if righe:
+                risultato[eid] = righe
+        await ws.send_json({"id": msg["id"], "type": "result", "success": True, "result": risultato})
 
 
 hass_app = Starlette(
@@ -201,6 +287,7 @@ hass_app = Starlette(
         Route("/api/services", services),
         Route("/api/services/{d}/{s}", call, methods=["POST"]),
         Route("/api/history/period/{ts:path}", history),
+        WebSocketRoute("/api/websocket", hass_websocket),
     ]
 )
 

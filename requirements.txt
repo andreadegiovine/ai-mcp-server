@@ -1,6 +1,7 @@
 mcp>=1.10,<2
 uvicorn
 requests
+websockets>=15
 trafilatura
 playwright
 ddgs

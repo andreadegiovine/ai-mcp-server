@@ -5,6 +5,7 @@ import contextlib
 import fnmatch
 import json
 import re
+import ssl
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -15,17 +16,21 @@ from urllib.parse import quote
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import connect as ws_connect
 
 from nucleo.configurazione import DATA_DIR, TZ, env_bool, env_int, env_lista, env_str, logger
 from nucleo.manutenzione import scrivi_registro
 from nucleo.server import FUNZIONALITA, UserError, tool
-from nucleo.utilita import fa_quanto, fmt_dt, normalizza, now, tronca
+from nucleo.utilita import GIORNI_BREVI, fa_quanto, fmt_dt, normalizza, now, parse_data_ora, tronca
 
 HASS_URL = env_str("HASS_URL", "http://192.168.178.48:8123").rstrip("/")
 HASS_TOKEN = env_str("HASS_TOKEN")
 HASS_READ_ONLY = env_bool("HASS_READ_ONLY", False)
 HASS_VERIFY_SSL = env_bool("HASS_VERIFY_SSL", True)
 HASS_CACHE_TTL = env_int("HASS_CACHE_TTL", 10)
+# Oltre questo numero di giorni hass_storico usa le statistiche a lungo termine invece dello storico dettagliato
+HASS_STORICO_DETTAGLIO_GIORNI = max(1, env_int("HASS_STORICO_DETTAGLIO_GIORNI", 7))
 _DEFAULT_HASS_DOMAINS = (
     "light,switch,fan,cover,climate,media_player,scene,script,input_boolean,input_number,"
     "input_select,input_text,input_button,input_datetime,button,vacuum,humidifier,water_heater,"
@@ -135,6 +140,7 @@ class HassError(UserError):
 class HassClient:
     def __init__(self, url: str, token: str) -> None:
         self.url = url
+        self.token = token
         self.session = requests.Session()
         self.session.headers.update({"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         self.session.verify = HASS_VERIFY_SSL
@@ -228,21 +234,66 @@ class HassClient:
             self._servizi, self._servizi_ts = mappa, time.monotonic()
         return mappa
 
-    def storico(self, entity_id: str, ore: float) -> list[dict]:
+    def storico(self, entity_id: str, inizio: datetime, fine: datetime) -> list[dict]:
+        """Storico dettagliato (recorder). Con minimal_response solo il primo punto ha gli attributi (unità)."""
         valida_entity(entity_id)
-        inizio = (datetime.now(UTC) - timedelta(hours=ore)).isoformat()
         dati = self._req(
             "GET",
-            f"/api/history/period/{quote(inizio)}",
+            f"/api/history/period/{quote(inizio.astimezone(UTC).isoformat())}",
             params={
                 "filter_entity_id": entity_id,
+                "end_time": fine.astimezone(UTC).isoformat(),
                 "minimal_response": "",
-                "no_attributes": "",
                 "significant_changes_only": "",
             },
             timeout=30,
         )
         return dati[0] if dati else []
+
+    def statistiche(self, entity_id: str, inizio: datetime, fine: datetime, periodo: str) -> list[dict]:
+        """Statistiche a lungo termine (conservate senza scadenza): disponibili solo con l'API WebSocket."""
+        valida_entity(entity_id)
+        url = re.sub(r"^http", "ws", self.url) + "/api/websocket"
+        contesto_ssl = None
+        if url.startswith("wss"):
+            contesto_ssl = ssl.create_default_context()
+            if not HASS_VERIFY_SSL:
+                contesto_ssl.check_hostname = False
+                contesto_ssl.verify_mode = ssl.CERT_NONE
+        richiesta = {
+            "id": 1,
+            "type": "recorder/statistics_during_period",
+            "start_time": inizio.astimezone(UTC).isoformat(),
+            "end_time": fine.astimezone(UTC).isoformat(),
+            "statistic_ids": [entity_id],
+            "period": periodo,
+            "types": ["change", "mean", "min", "max"],
+        }
+        try:
+            with ws_connect(url, ssl=contesto_ssl, proxy=None, open_timeout=15, max_size=20 * 1024 * 1024) as ws:
+                msg = json.loads(ws.recv(timeout=15))
+                if msg.get("type") == "auth_required":
+                    ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+                    msg = json.loads(ws.recv(timeout=15))
+                if msg.get("type") != "auth_ok":
+                    raise HassError("Token Home Assistant non valido o scaduto (HASS_TOKEN).")
+                ws.send(json.dumps(richiesta))
+                while True:
+                    risposta = json.loads(ws.recv(timeout=30))
+                    if risposta.get("id") == 1 and risposta.get("type") == "result":
+                        break
+        except HassError:
+            raise
+        except TimeoutError:
+            raise HassError("Home Assistant non ha risposto in tempo alla richiesta delle statistiche.")
+        except ssl.SSLError as e:
+            raise HassError(f"Errore SSL verso Home Assistant ({e}). Controlla HASS_URL/HASS_VERIFY_SSL.")
+        except (OSError, WebSocketException, json.JSONDecodeError) as e:
+            raise HassError(f"Statistiche di Home Assistant non raggiungibili su {url}: {e}")
+        if not risposta.get("success"):
+            errore = (risposta.get("error") or {}).get("message", "")
+            raise HassError(f"Home Assistant ha rifiutato la richiesta delle statistiche: {errore}")
+        return (risposta.get("result") or {}).get(entity_id, [])
 
     # --- scritture ---
     def chiama_servizio(self, dominio: str, servizio: str, dati: dict, risposta: bool = False) -> Any:
@@ -519,12 +570,147 @@ async def hass_panoramica() -> str:
     return "\n".join(righe)
 
 
+_PERIODI = {"hour": "ora", "day": "giorno", "month": "mese"}  # "un valore per …"
+_MESI_BREVI = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"]
+_MAX_GIORNI_STORICO = 3660
+
+
+def _num(v: float) -> str:
+    return f"{round(v, 2):g}"
+
+
+def _intervallo_storico(ore: float, inizio: str, fine: str) -> tuple[datetime, datetime, str]:
+    """Inizio e fine del periodo richiesto, più la descrizione da mostrare."""
+    adesso = now()
+    if not inizio.strip():
+        if fine.strip():
+            raise UserError("Con 'fine' indica anche 'inizio' (es. inizio='2026-11-01', fine='2026-11-30').")
+        ore = max(0.1, min(float(ore or 24), _MAX_GIORNI_STORICO * 24))
+        return adesso - timedelta(hours=ore), adesso, f"ultime {ore:g} ore"
+    da, da_ora = parse_data_ora(inizio)
+    a_ora = False
+    if fine.strip():
+        a, a_ora = parse_data_ora(fine)
+        if not a_ora:
+            a += timedelta(days=1)  # una data senza ora comprende tutto quel giorno
+    else:
+        a = adesso if da_ora else da + timedelta(days=1)
+    a = min(a, adesso)
+    if da >= a:
+        raise UserError("Il periodo richiesto è vuoto o nel futuro: controlla inizio e fine.")
+    if a - da > timedelta(days=_MAX_GIORNI_STORICO):
+        raise UserError(f"Periodo troppo lungo: al massimo {_MAX_GIORNI_STORICO // 365} anni.")
+    solo_date = not da_ora and (not fine.strip() or not a_ora) and a < adesso
+    if solo_date:
+        ultimo = (a - timedelta(days=1)).date()
+        descrizione = f"il {da:%d/%m/%Y}" if ultimo == da.date() else f"dal {da:%d/%m/%Y} al {ultimo:%d/%m/%Y}"
+    else:
+        descrizione = f"dal {fmt_dt(da)} al {fmt_dt(a)}"
+    return da, a, descrizione
+
+
+def _unita(h: HassClient, entity_id: str, dati: list[dict]) -> str:
+    unita = ((dati[0].get("attributes") or {}) if dati else {}).get("unit_of_measurement", "")
+    if not unita:
+        with contextlib.suppress(Exception):
+            unita = (h.stato(entity_id).get("attributes") or {}).get("unit_of_measurement", "")
+    return unita or ""
+
+
+def _formatta_dettaglio(entity_id: str, descrizione: str, dati: list[dict], unita: str) -> str:
+    punti = []
+    for d in dati:
+        with contextlib.suppress(Exception):
+            ts = datetime.fromisoformat((d.get("last_changed") or d.get("last_updated")).replace("Z", "+00:00"))
+            punti.append((ts, d.get("state")))
+    numerici = []
+    for ts, s in punti:
+        with contextlib.suppress(TypeError, ValueError):
+            numerici.append((ts, float(s)))
+    u = f" {unita}" if unita else ""
+    righe = [f"Storico {entity_id} – {descrizione} ({len(punti)} cambi di stato)"]
+    if numerici and len(numerici) >= len(punti) * 0.8:
+        valori = [v for _, v in numerici]
+        imin = min(range(len(valori)), key=valori.__getitem__)
+        imax = max(range(len(valori)), key=valori.__getitem__)
+        righe.append(
+            f"Ultimo valore: {valori[-1]:g}{u} · Min: {valori[imin]:g}{u} ({fmt_dt(numerici[imin][0])}) · "
+            f"Max: {valori[imax]:g}{u} ({fmt_dt(numerici[imax][0])}) · "
+            f"Media: {sum(valori) / len(valori):.2f}{u}"
+        )
+        passo = max(1, len(numerici) // 24)
+        campioni = numerici[::passo][-24:]
+        righe.append("Andamento: " + " | ".join(f"{ts.astimezone(TZ):%d/%m %H:%M} {v:g}" for ts, v in campioni))
+    else:
+        for ts, s in punti[-40:]:
+            righe.append(f"- {fmt_dt(ts)}: {s}")
+        if len(punti) > 40:
+            righe.insert(1, f"(mostrati gli ultimi 40 di {len(punti)})")
+    return "\n".join(righe)
+
+
+def _etichetta(ts: datetime, periodo: str) -> str:
+    if periodo == "hour":
+        return f"{ts:%d/%m %H:%M}"
+    if periodo == "day":
+        return f"{GIORNI_BREVI[ts.weekday()]} {ts:%d/%m}"
+    return f"{_MESI_BREVI[ts.month - 1]} {ts.year}"
+
+
+def _inizio_statistica(v: Any) -> datetime:
+    if isinstance(v, int | float):
+        return datetime.fromtimestamp(v / 1000, UTC)  # HA recenti: millisecondi
+    return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+
+
+def _formatta_statistiche(entity_id: str, descrizione: str, periodo: str, stats: list[dict], unita: str) -> str:
+    nome_periodo = _PERIODI[periodo]
+    u = f" {unita}" if unita else ""
+    righe = [f"Statistiche a lungo termine di {entity_id} – {descrizione} (un valore per {nome_periodo})"]
+    voci = [(_inizio_statistica(r["start"]).astimezone(TZ), r) for r in stats if r.get("start") is not None]
+    etichetta = lambda ts: _etichetta(ts, periodo)  # noqa: E731
+    variazioni = [(ts, r["change"]) for ts, r in voci if r.get("change") is not None]
+    medie = [(ts, r) for ts, r in voci if r.get("mean") is not None]
+    if variazioni:
+        # Contatori (energia, acqua, gas): la variazione di ogni periodo è il consumo/produzione
+        totale = sum(v for _, v in variazioni)
+        ts_max, v_max = max(variazioni, key=lambda x: x[1])
+        righe.append(f"Totale nel periodo: {_num(totale)}{u} · Picco: {_num(v_max)}{u} ({etichetta(ts_max)})")
+        elenco = variazioni
+        valore = lambda v: v  # noqa: E731
+    elif medie:
+        # Misure (temperatura, potenza, umidità): media, minimo e massimo di ogni periodo
+        minimo = min(medie, key=lambda x: x[1].get("min", x[1]["mean"]))
+        massimo = max(medie, key=lambda x: x[1].get("max", x[1]["mean"]))
+        media = sum(r["mean"] for _, r in medie) / len(medie)
+        righe.append(
+            f"Media: {_num(media)}{u} · Min: {_num(minimo[1].get('min', minimo[1]['mean']))}{u} "
+            f"({etichetta(minimo[0])}) · Max: {_num(massimo[1].get('max', massimo[1]['mean']))}{u} "
+            f"({etichetta(massimo[0])})"
+        )
+        elenco = medie
+        valore = lambda r: r["mean"]  # noqa: E731
+    else:
+        return f"Le statistiche di {entity_id} nel periodo richiesto non contengono valori utilizzabili."
+    if len(elenco) > 62:
+        righe.append(f"(mostrati gli ultimi 62 di {len(elenco)} valori)")
+    titolo = "Per " + nome_periodo + (" (media)" if not variazioni else "")
+    righe.append(titolo + ": " + " | ".join(f"{etichetta(ts)} {_num(valore(v))}" for ts, v in elenco[-62:]))
+    return "\n".join(righe)
+
+
 @tool(
     "hass_storico",
     title="Storico dei dispositivi",
     description=(
-        "Storico di un'entita' nelle ultime N ore (max 168): per sensori numerici min/max/media e andamento, "
-        "per gli altri l'elenco dei cambi di stato. Es: 'quanto ha consumato oggi', 'quando si è aperta la porta'."
+        "Storico di un'entita' di Home Assistant. Periodo: le ultime N ore ('ore'), oppure 'inizio' e 'fine' "
+        "(es. '2026-11-01', '2026-11-30', '18/11/2026 15:30', 'ieri'; una data senza ora vale tutto il giorno; "
+        "solo 'inizio' = quel giorno, o fino ad ora se c'e' l'orario). Fino a "
+        f"{HASS_STORICO_DETTAGLIO_GIORNI} giorni restituisce lo storico dettagliato (min/max/media e andamento "
+        "per i sensori numerici, cambi di stato per gli altri); per periodi piu' lunghi o gia' cancellati dal "
+        "recorder usa le statistiche a lungo termine (totali per ora/giorno/mese di consumi e contatori, "
+        "medie per temperature e potenze). Es: 'quanto ha consumato oggi', 'quando si e' aperta la porta', "
+        "'consumo di novembre', 'temperatura media dell'anno scorso'."
     ),
     group="hass",
     read_only=True,
@@ -536,41 +722,29 @@ async def hass_panoramica() -> str:
         "Rileggo le misurazioni precedenti…",
     ],
 )
-async def hass_storico(entity_id: str, ore: float = 24) -> str:
+async def hass_storico(entity_id: str, ore: float = 24, inizio: str = "", fine: str = "") -> str:
     h = client_hass()
-    ore = max(0.1, min(float(ore or 24), 168))
-    dati = await asyncio.to_thread(h.storico, entity_id.strip(), ore)
-    if not dati:
-        return f"Nessun dato storico per {entity_id} nelle ultime {ore:g} ore."
-    punti = []
-    for d in dati:
-        with contextlib.suppress(Exception):
-            ts = datetime.fromisoformat((d.get("last_changed") or d.get("last_updated")).replace("Z", "+00:00"))
-            punti.append((ts, d.get("state")))
-    unita = (dati[0].get("attributes") or {}).get("unit_of_measurement", "")
-    numerici = []
-    for ts, s in punti:
-        with contextlib.suppress(TypeError, ValueError):
-            numerici.append((ts, float(s)))
-    righe = [f"Storico {entity_id} – ultime {ore:g} ore ({len(punti)} cambi di stato)"]
-    if numerici and len(numerici) >= len(punti) * 0.8:
-        valori = [v for _, v in numerici]
-        imin = min(range(len(valori)), key=valori.__getitem__)
-        imax = max(range(len(valori)), key=valori.__getitem__)
-        righe.append(
-            f"Attuale: {valori[-1]:g} {unita} · Min: {valori[imin]:g} {unita} ({fmt_dt(numerici[imin][0])}) · "
-            f"Max: {valori[imax]:g} {unita} ({fmt_dt(numerici[imax][0])}) · "
-            f"Media: {sum(valori) / len(valori):.2f} {unita}"
+    entity_id = entity_id.strip()
+    valida_entity(entity_id)
+    da, a, descrizione = _intervallo_storico(ore, inizio, fine)
+    durata = a - da
+    nota = ""
+    if durata <= timedelta(days=HASS_STORICO_DETTAGLIO_GIORNI):
+        dati = await asyncio.to_thread(h.storico, entity_id, da, a)
+        if dati:
+            unita = await asyncio.to_thread(_unita, h, entity_id, dati)
+            return _formatta_dettaglio(entity_id, descrizione, dati, unita)
+        nota = "Nessun dato nello storico dettagliato (il recorder di solito conserva 10 giorni): uso le statistiche.\n"
+    periodo = "hour" if durata <= timedelta(days=2) else "day" if durata <= timedelta(days=62) else "month"
+    stats = await asyncio.to_thread(h.statistiche, entity_id, da, a, periodo)
+    if not stats:
+        return (
+            f"Nessun dato per {entity_id} {descrizione}. Lo storico dettagliato copre di solito gli ultimi "
+            "10 giorni; le statistiche a lungo termine esistono solo per i sensori con state_class "
+            "(consumi, contatori, temperature, potenze)."
         )
-        passo = max(1, len(numerici) // 24)
-        campioni = numerici[::passo][-24:]
-        righe.append("Andamento: " + " | ".join(f"{ts.astimezone(TZ):%d/%m %H:%M} {v:g}" for ts, v in campioni))
-    else:
-        for ts, s in punti[-40:]:
-            righe.append(f"- {fmt_dt(ts)}: {s}")
-        if len(punti) > 40:
-            righe.insert(1, f"(mostrati gli ultimi 40 di {len(punti)})")
-    return "\n".join(righe)
+    unita = await asyncio.to_thread(_unita, h, entity_id, [])
+    return nota + _formatta_statistiche(entity_id, descrizione, periodo, stats, unita)
 
 
 @tool(

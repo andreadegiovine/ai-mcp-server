@@ -82,7 +82,7 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 | `hass_cerca_entita` | Trova entità per nome, stanza, tipo o dominio; capisce l'italiano ("autonomia mokka", "luci cucina") |
 | `hass_stato` | Stato in tempo reale e attributi di una o più entità |
 | `hass_panoramica` | Riepilogo della casa: domini, aree, luci accese, porte aperte, clima, media, sicurezza |
-| `hass_storico` | Storico: min, max, media e andamento per i sensori numerici; cambi di stato per gli altri |
+| `hass_storico` | Storico delle ultime N ore o di un periodo (`inizio`/`fine`): min, max, media e andamento per i sensori numerici, cambi di stato per gli altri; per periodi lunghi, totali e medie dalle statistiche a lungo termine |
 | `hass_servizi` | Servizi disponibili per un dominio, con i parametri |
 | `hass_esegui_servizio` | Controlla i dispositivi, con le regole di sicurezza descritte sotto |
 
@@ -343,6 +343,7 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | `HASS_ALLOWED_ENTITIES` | – | Se impostata, solo queste entità sono controllabili |
 | `HASS_VERIFY_SSL` | `true` | Verifica del certificato |
 | `HASS_CACHE_TTL` | `10` | Secondi di cache dell'elenco stati |
+| `HASS_STORICO_DETTAGLIO_GIORNI` | `7` | Fino a questi giorni `hass_storico` legge lo storico dettagliato; oltre usa le statistiche a lungo termine |
 
 ### Echo (bridge vocale)
 | Variabile | Default | Descrizione |
@@ -500,6 +501,9 @@ Le istruzioni generali per il modello (usare le fonti, mostrare le immagini con 
 
 - **Ricerca:** cerca in entity_id, nome, area, `device_class` e dominio. Accetta sinonimi italiani (luce → light, tapparella → cover, temperatura → temperature, consumo → power…) e tollera errori di battitura. Le aree vengono lette tramite `/api/template`, che richiede un token di un utente admin.
 - **Letture:** `hass_stato` interroga sempre lo stato in tempo reale. Gli attributi con token o password vengono nascosti, ad esempio l'`access_token` delle telecamere.
+- **Storico** (`hass_storico`): il periodo si indica con le ultime N ore (`ore`) oppure con `inizio` e `fine` (`2026-11-01`, `18/11/2026 15:30`, `ieri`…). Una data senza ora comprende tutto il giorno; solo `inizio` vale quel giorno, o fino ad ora se c'è l'orario. Il periodo arriva fino a 10 anni.
+  - **Fino a `HASS_STORICO_DETTAGLIO_GIORNI` giorni (7)**: storico dettagliato del recorder (`/api/history`), con unità di misura, minimo, massimo, media e andamento, oppure i cambi di stato.
+  - **Periodi più lunghi, o già cancellati dal recorder** (che di default conserva 10 giorni): statistiche a lungo termine, che Home Assistant tiene senza scadenza per i sensori con `state_class` (consumi, contatori, temperature, potenze). Un valore per ora (fino a 2 giorni), per giorno (fino a 62) o per mese. Per i contatori (`kWh`, `m³`) mostra il totale del periodo e il valore di ogni ora/giorno/mese; per le misure, media, minimo e massimo. Le statistiche si leggono con l'API WebSocket (`/api/websocket`, comando `recorder/statistics_during_period`), con lo stesso token.
 - **Controllo**, con queste regole di sicurezza:
   - solo i domini in `HASS_ALLOWED_DOMAINS`. Sono esclusi per default `shell_command`, `hassio`, `camera` e simili;
   - sono sempre bloccati `homeassistant.restart`, `homeassistant.stop`, `reload*` e i servizi di configurazione; di `automation` sono permessi solo `trigger`, `turn_on`, `turn_off` e `toggle`;
@@ -913,7 +917,7 @@ pytest riporta un test per ogni area (web, GitHub, Home Assistant, sandbox, docu
 
 A ogni push GitHub Actions esegue lint (`ruff`), formattazione e tutta la suite su Python 3.11 e 3.12 ([`.github/workflows/test.yml`](.github/workflows/test.yml)); lo stato è nel badge in cima a questo README.
 
-Copre 309 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, Google Calendar (con un servizio simulato) e il parsing di date e durate.
+Copre 319 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, Google Calendar (con un servizio simulato) e il parsing di date e durate.
 
 Richiede Chromium per Playwright. Se sono installati LibreOffice e tesseract, vengono provati anche i vecchi formati Office, gli OpenDocument e l'OCR; altrimenti quei test vengono saltati. Se Playwright non trova il browser, imposta `CHROMIUM_PATH`.
 
