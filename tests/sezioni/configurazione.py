@@ -43,14 +43,16 @@ async def esegui(k):
             righe.append(record.getMessage())
 
     raccoglitore = Raccogli()
-    radice = logging.getLogger()
-    radice.addHandler(raccoglitore)  # dopo il gestore principale, che maschera il messaggio
+    livello = logger.level
+    logger.setLevel(logging.INFO)  # sotto pytest il livello predefinito può essere WARNING
+    logger.addHandler(raccoglitore)
     try:
         logger.info("[terminale] $ git clone https://x:ghp_ABCDEFGHIJKLMNOPQRSTUV@github.com/a/b")
         logger.info("[terminale] $ curl -H 'Authorization: Bearer abcdefghijklmnop123' http://x?token=zzzzzz")
         logger.info("[terminale] $ echo test-token && mysql --password=segretissima")
     finally:
-        radice.removeHandler(raccoglitore)
+        logger.removeHandler(raccoglitore)
+        logger.setLevel(livello)
     testo_log = "\n".join(righe)
     check(
         "log: token, password e segreti dell'ambiente mascherati",

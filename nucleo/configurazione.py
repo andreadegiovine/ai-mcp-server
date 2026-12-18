@@ -130,24 +130,32 @@ def maschera_segreti(testo: str) -> str:
     return testo
 
 
-class _FiltroSegreti(logging.Filter):
-    """Maschera i segreti in ogni riga di log (comandi del terminale, URL, errori con traceback)."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            messaggio = record.getMessage()
-            mascherato = maschera_segreti(messaggio)
-            if mascherato != messaggio:
-                record.msg, record.args = mascherato, ()
-            if record.exc_info and not record.exc_text:
-                record.exc_text = maschera_segreti(logging.Formatter().formatException(record.exc_info))
-        except Exception:
-            pass
-        return True
+def _maschera_record(record: logging.LogRecord) -> None:
+    """Maschera i segreti nel messaggio e nel traceback di una riga di log."""
+    try:
+        messaggio = record.getMessage()
+        mascherato = maschera_segreti(messaggio)
+        if mascherato != messaggio:
+            record.msg, record.args = mascherato, ()
+        if record.exc_info and not record.exc_text:
+            record.exc_text = maschera_segreti(logging.Formatter().formatException(record.exc_info))
+    except Exception:
+        pass
 
 
-for _h in logging.getLogger().handlers:
-    _h.addFilter(_FiltroSegreti())
+# Ogni riga di log viene mascherata appena creata, qualunque sia il gestore che la scrive (console, journald, file,
+# gestori aggiunti dopo da uvicorn o da pytest): comandi del terminale, URL, errori con traceback.
+_crea_record_originale = logging.getLogRecordFactory()
+
+
+def _crea_record(*args, **kwargs) -> logging.LogRecord:
+    record = _crea_record_originale(*args, **kwargs)
+    _maschera_record(record)
+    return record
+
+
+if getattr(_crea_record_originale, "__name__", "") != "_crea_record":  # una sola volta anche se ricaricato
+    logging.setLogRecordFactory(_crea_record)
 
 
 def suggerimento_permessi() -> str:
