@@ -1,7 +1,7 @@
 """
 Test end-to-end per pytest: un test per ogni area (web, GitHub, Home Assistant, sandbox, ...).
 
-La suite vera e propria è in run_tests.py: avvia una volta sola Home Assistant, sito web, API e gateway finti e il
+La suite vera e propria è in run_tests.py (aree in tests/sezioni/): avvia una volta sola Home Assistant, sito web, API e gateway finti e il
 server MCP, poi chiama gli strumenti con un vero client MCP. Qui ogni area diventa un test separato, che fallisce
 mostrando i controlli non superati. Anche "python tests/run_tests.py" continua a funzionare.
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-_SORGENTE = (Path(__file__).parent / "run_tests.py").read_text()
+_SORGENTE = "\n".join(f.read_text() for f in sorted((Path(__file__).parent / "sezioni").glob("*.py")))
 SEZIONI = list(dict.fromkeys(re.findall(r'sezione\("([a-z_]+)"\)', _SORGENTE)))
 _risultati: list | None = None
 

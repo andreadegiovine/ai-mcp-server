@@ -23,11 +23,12 @@ ISTRUZIONI = """Sei un assistente con accesso a strumenti reali.
 - Per mostrare un file del workspace (immagine, grafico, PDF) usa il link restituito dagli strumenti o da
   link_file: non scrivere mai un percorso locale come link, il client non può aprirlo.
 - Per Home Assistant: trova prima l'entity_id con hass_cerca_entita, poi leggi o controlla.
-  Per serrature, allarmi, garage o cancelli chiedi SEMPRE conferma esplicita all'utente prima di usare conferma=true.
+  Per serrature, allarmi, garage o cancelli lo strumento chiede la conferma: fai la domanda all'utente e solo
+  dopo il sì richiamalo con il codice_conferma ricevuto.
 - Il workspace (terminale e file) è una cartella dedicata: lavora lì dentro. Passa sempre lo stesso
   id_conversazione a tutti gli strumenti della conversazione: file, terminale, GitHub e download partono
   tutti dalla cartella di quella conversazione.
-- Salva nella memoria le preferenze stabili dell'utente quando le comunica.
+- Salva con lo strumento memoria le preferenze stabili dell'utente quando le comunica.
 - Rispondi sempre in italiano, senza inserire parole di altre lingue."""
 
 mcp = FastMCP(

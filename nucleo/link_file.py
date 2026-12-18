@@ -4,7 +4,8 @@ Link HTTP firmati ai file del workspace, per mostrarli nel client (immagini, PDF
 Il client (es. OpenWebUI nel browser) non può aprire un percorso locale del server: il server pubblica
 quindi il file su /file/<token>/<nome>, dove il token contiene il percorso relativo e la scadenza ed è
 firmato con HMAC. Il link funziona senza chiave API (un tag <img> non può inviarla), ma non si può
-falsificare né modificare per leggere altri file.
+falsificare né modificare per leggere altri file. Il token contiene anche il momento di emissione: revocando
+un file (revoca_link) tutti i link creati prima smettono di funzionare.
 """
 
 import base64
@@ -19,6 +20,7 @@ from urllib.parse import quote
 
 from nucleo.configurazione import DATA_DIR, WORKSPACE_DIR, env_int, env_str, logger
 from nucleo.server import UserError, mcp
+from nucleo.utilita import JsonStore
 
 # Indirizzo del server nei link. Facoltativo: di norma si usa quello con cui il client ha raggiunto il server
 # (preso dalla richiesta). Serve solo se il client usa un indirizzo che il browser non raggiunge (es. un nome
@@ -31,6 +33,8 @@ PREFISSO_ROTTA = "/file/"
 _ESTENSIONI_IMMAGINE = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 _INLINE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "application/pdf", "text/plain"}
 _chiave_cache: bytes | None = None
+# percorso relativo -> istante (epoch) prima del quale i link emessi per quel file non valgono più
+REVOCHE = JsonStore(DATA_DIR / "link_revocati.json", {})
 
 
 def _chiave() -> bytes:
@@ -80,10 +84,25 @@ def crea_link(percorso: Path, giorni: int | None = None, ctx=None) -> str | None
     reale = Path(os.path.realpath(percorso))
     if WORKSPACE_DIR not in reale.parents or not reale.is_file():
         raise UserError(f"Si possono condividere solo file del workspace: {percorso}")
-    scadenza = int(time.time()) + int((LINK_FILE_GIORNI if giorni is None else giorni) * 86400)
-    contenuto = f"{reale.relative_to(WORKSPACE_DIR).as_posix()}\n{scadenza}".encode()
+    adesso = time.time()
+    scadenza = int(adesso) + int((LINK_FILE_GIORNI if giorni is None else giorni) * 86400)
+    emesso = int(adesso * 1000)
+    contenuto = f"{reale.relative_to(WORKSPACE_DIR).as_posix()}\n{scadenza}\n{emesso}".encode()
     token = f"{_b64(contenuto)}.{_firma(contenuto)}"
     return f"{base}{PREFISSO_ROTTA}{token}/{quote(reale.name)}"
+
+
+def revoca_link(percorso: Path) -> None:
+    """Invalida tutti i link già creati per un file del workspace (quelli creati dopo funzionano)."""
+    reale = Path(os.path.realpath(percorso))
+    if WORKSPACE_DIR not in reale.parents:
+        raise UserError(f"Si possono revocare solo link a file del workspace: {percorso}")
+    revoche = REVOCHE.load()
+    limite = time.time() - LINK_FILE_GIORNI * 86400  # revoche più vecchie dei link stessi: non servono più
+    revoche = {k: v for k, v in revoche.items() if v / 1000 > limite}
+    revoche[reale.relative_to(WORKSPACE_DIR).as_posix()] = int(time.time() * 1000) + 1
+    REVOCHE.save(revoche)
+    logger.info(f"Link revocati per: {reale.relative_to(WORKSPACE_DIR)}")
 
 
 def markdown_file(percorso: Path, descrizione: str = "", ctx=None) -> str | None:
@@ -111,9 +130,16 @@ def _verifica_token(token: str) -> Path:
         raise PermissionError("token non valido")
     if not hmac.compare_digest(firma, _firma(contenuto)):
         raise PermissionError("firma non valida")
-    relativo, scadenza = contenuto.decode().rsplit("\n", 1)
-    if int(scadenza) < time.time():
+    parti = contenuto.decode().rsplit("\n", 2)
+    if len(parti) == 3 and parti[1].isdigit():
+        relativo, scadenza, emesso = parti[0], int(parti[1]), int(parti[2])
+    else:  # token creati prima dell'introduzione della revoca
+        relativo, scadenza = contenuto.decode().rsplit("\n", 1)
+        scadenza, emesso = int(scadenza), 0
+    if scadenza < time.time():
         raise TimeoutError("link scaduto")
+    if emesso < REVOCHE.load().get(relativo, -1):
+        raise PermissionError("link revocato")
     reale = Path(os.path.realpath(WORKSPACE_DIR / relativo))
     if WORKSPACE_DIR not in reale.parents:
         raise PermissionError("percorso fuori dal workspace")

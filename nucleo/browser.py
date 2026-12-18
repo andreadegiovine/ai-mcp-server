@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from nucleo.configurazione import DATA_DIR, TZ_NAME, env_int, env_str, logger
+from nucleo.proxy_rete import PROXY
 from nucleo.rete import USER_AGENT, url_consentito
 from nucleo.server import FUNZIONALITA, UserError
 
@@ -18,7 +19,7 @@ except ImportError:  # pragma: no cover
 
 
 CHROMIUM_PATH = env_str("CHROMIUM_PATH")
-BROWSER_PROXY = env_str("BROWSER_PROXY") or os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
+BROWSER_PROXY = env_str("BROWSER_PROXY")  # proxy a monte del browser; vuoto = quello di sistema (HTTPS_PROXY)
 BROWSER_MAX_PAGES = env_int("BROWSER_MAX_PAGES", 3)
 PLAYWRIGHT_DISPONIBILE = async_playwright is not None
 FUNZIONALITA["web"] = PLAYWRIGHT_DISPONIBILE
@@ -49,9 +50,11 @@ class BrowserManager:
         }
         if CHROMIUM_PATH:
             opzioni["executable_path"] = CHROMIUM_PATH
-        if BROWSER_PROXY:
-            bypass = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
-            opzioni["proxy"] = {"server": BROWSER_PROXY, **({"bypass": bypass} if bypass else {})}
+        # Tutto il traffico del browser passa dal proxy filtrante, che verifica l'indirizzo di ogni connessione
+        # (niente rete locale, anche con il DNS rebinding) e inoltra a BROWSER_PROXY o al proxy di sistema.
+        await PROXY.avvia()
+        PROXY.proxy_a_monte_browser = BROWSER_PROXY
+        opzioni["proxy"] = {"server": f"http://127.0.0.1:{PROXY.porta_tcp}"}
         try:
             self._browser = await self._pw.chromium.launch(**opzioni)
         except Exception as e:

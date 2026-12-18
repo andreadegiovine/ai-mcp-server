@@ -393,7 +393,13 @@ async def _invio_previsto(s: _Sessione, azione: str, selettore: str, testo: str,
 
 
 async def _chiedi_invio(
-    ctx: Context | None, s: _Sessione, chiave: str, dati_azione: dict, url_prima: str, invio: dict
+    ctx: Context | None,
+    s: _Sessione,
+    chiave: str,
+    dati_azione: dict,
+    url_prima: str,
+    invio: dict,
+    id_conversazione: str | None = None,
 ) -> list | str:
     host = urlparse(invio.get("indirizzo") or url_prima).hostname or "sconosciuto"
     campi = invio.get("campi") or [f"testo scritto: {v}" for v in s.scritti]
@@ -402,7 +408,7 @@ async def _chiedi_invio(
         "\n".join(campi) if campi else "(nessun campo compilato)"
     )
     dati = {**dati_azione, "chiave": chiave, "url": url_prima, "host": host}
-    attesa = await chiedi_conferma(ctx, "naviga_invio", dati, frase, anteprima, "naviga_azione")
+    attesa = await chiedi_conferma(ctx, "naviga_invio", dati, frase, anteprima, "naviga_azione", id_conversazione)
     if attesa is not None:
         return attesa
     return await _esegui_confermato(s, dati)
@@ -422,7 +428,8 @@ async def _esegui_confermato(s: _Sessione, dati: dict) -> list:
         "interattivi, SENZA chiudere la pagina: la sessione resta viva tra le chiamate, così puoi navigare come un "
         "utente con naviga_azione (clicca, scrivi, indietro...). Diverso da leggi_pagina_web, che estrae il testo "
         "e chiude. Ogni conversazione (id_conversazione) ha cookie e login propri, che non vengono salvati. La "
-        "sessione si chiude da sola dopo qualche minuto di inattività o con naviga_chiudi. Con screenshot=true "
+        "sessione si chiude da sola dopo qualche minuto di inattività o con naviga_azione(azione='chiudi'). "
+        "Con screenshot=true "
         "restituisce anche l'immagine della pagina."
     ),
     group="web",
@@ -456,15 +463,18 @@ async def naviga_apri(url: str, screenshot: bool = False, id_conversazione: IdCo
         "Esegue un'azione sulla pagina della sessione di navigazione aperta con naviga_apri e restituisce lo stato "
         "dopo l'azione. Azioni: 'clicca' (selettore CSS o testo del link/bottone), 'scrivi' (testo in un campo: "
         "selettore CSS o nome, etichetta o segnaposto del campo), 'premi' (tasto di tastiera in 'valore', es. "
-        "'Enter'), 'indietro', 'avanti', 'aggiorna', 'scorri_giu', 'scorri_su'. Richiede una pagina aperta: se "
-        "non c'è, usa prima naviga_apri. Inviare un modulo o dati scritti a un sito richiede SEMPRE la conferma "
+        "'Enter'), 'indietro', 'avanti', 'aggiorna', 'scorri_giu', 'scorri_su', 'stato' (URL, testo ed elementi "
+        "della pagina senza muoversi; con screenshot=true allega uno screenshot), 'chiudi' (chiude la sessione "
+        "con cookie e login; si chiude comunque da sola dopo qualche minuto di inattività). Richiede una pagina "
+        "aperta: se non c'è, usa prima naviga_apri. Inviare un modulo o dati scritti a un sito "
+        "richiede SEMPRE la conferma "
         "dell'utente: in quel caso l'azione restituisce la domanda di conferma e, dopo il sì, va richiamata con il "
         "codice_conferma ricevuto."
     ),
     group="web",
     annunci=[
         "Navigo…",
-        "Eseguo l'azione…",
+        "Controllo la pagina…",
         "Interagisco con la pagina…",
         "Procedo con la navigazione…",
         "Agisco sulla pagina…",
@@ -475,14 +485,19 @@ async def naviga_azione(
     selettore: str = "",
     testo: str = "",
     valore: str = "",
+    screenshot: bool = False,
     codice_conferma: str = "",
     id_conversazione: IdConversazione = None,
     ctx: Context | None = None,
 ) -> list | str:
+    if (azione or "").strip().lower() == "chiudi" and not codice_conferma.strip():
+        return await _naviga_chiudi(id_conversazione)
     _browser_disponibile()
+    if (azione or "").strip().lower() == "stato" and not codice_conferma.strip():
+        return await _naviga_stato(screenshot, id_conversazione)
     chiave = _chiave(id_conversazione)
     if codice_conferma.strip():
-        dati = prendi_attesa(codice_conferma, "naviga_invio")
+        dati = prendi_attesa(codice_conferma, "naviga_invio", id_conversazione)
         if dati["chiave"] != chiave:
             raise UserError("Il codice di conferma appartiene a un'altra conversazione: invio annullato.")
         s = await _sessione(dati["chiave"])
@@ -493,7 +508,8 @@ async def naviga_azione(
     azione = (azione or "").strip().lower()
     selettore, testo, valore = selettore.strip(), testo.strip(), valore.strip()
     if azione not in _AZIONI:
-        raise UserError(f"Azione '{azione}' non riconosciuta. Azioni valide: {', '.join(_AZIONI)}.")
+        validi = ", ".join([*_AZIONI, "stato", "chiudi"])
+        raise UserError(f"Azione '{azione}' non riconosciuta. Azioni valide: {validi}.")
     if azione == "clicca" and not selettore and not testo:
         raise UserError("Per 'clicca' indica un selettore CSS o il testo del link/bottone.")
     if azione == "scrivi" and not valore:
@@ -510,32 +526,17 @@ async def naviga_azione(
     url_prima = s.page.url
     invio = await _invio_previsto(s, azione, selettore, testo, valore)
     if invio:
-        return await _chiedi_invio(ctx, s, chiave, dati_azione, url_prima, invio)
+        return await _chiedi_invio(ctx, s, chiave, dati_azione, url_prima, invio, id_conversazione)
     risultato = await _esegui(s, _crea_azione(azione, selettore, testo, valore, s))
     if s.bloccata is not None:  # la pagina ha provato a spedire dati scritti dall'agente
         bloccata, s.bloccata = s.bloccata, None
-        return await _chiedi_invio(ctx, s, chiave, dati_azione, url_prima, {"indirizzo": bloccata["url"]})
+        return await _chiedi_invio(
+            ctx, s, chiave, dati_azione, url_prima, {"indirizzo": bloccata["url"]}, id_conversazione
+        )
     return risultato
 
 
-@tool(
-    "naviga_stato",
-    title="Stato del browser",
-    description=(
-        "Restituisce URL, titolo, testo ed elementi interattivi della pagina aperta nella sessione di navigazione, "
-        "senza muoversi. Con screenshot=true allega anche uno screenshot, salvato nel workspace. "
-        "Se non c'è nessuna pagina aperta lo dice."
-    ),
-    group="web",
-    annunci=[
-        "Controllo dov'è il browser…",
-        "Vedo la pagina aperta…",
-        "Guardo a che punto siamo…",
-        "Verifico la navigazione…",
-        "Controllo lo stato della sessione…",
-    ],
-)
-async def naviga_stato(screenshot: bool = False, id_conversazione: IdConversazione = None) -> list:
+async def _naviga_stato(screenshot: bool, id_conversazione: str | None) -> list:
     _browser_disponibile()
     s = await _sessione(_chiave(id_conversazione))
     if s is None:
@@ -545,23 +546,7 @@ async def naviga_stato(screenshot: bool = False, id_conversazione: IdConversazio
         return await _stato(s.page, screenshot, cartella_lavoro(id_conversazione))
 
 
-@tool(
-    "naviga_chiudi",
-    title="Chiudi il browser",
-    description=(
-        "Chiude la sessione di navigazione della conversazione, con i suoi cookie e login. "
-        "La sessione si chiude comunque da sola dopo qualche minuto di inattività."
-    ),
-    group="web",
-    annunci=[
-        "Chiudo la pagina…",
-        "Chiudo il browser…",
-        "Concludo la navigazione…",
-        "Chiudo la sessione…",
-        "Libero la pagina…",
-    ],
-)
-async def naviga_chiudi(id_conversazione: IdConversazione = None) -> str:
+async def _naviga_chiudi(id_conversazione: str | None) -> str:
     chiave = _chiave(id_conversazione)
     async with _CREAZIONE:
         s = _SESSIONI.pop(chiave, None)

@@ -13,17 +13,36 @@ from typing import Literal
 
 from nucleo import echo_bridge
 from nucleo.configurazione import DATA_DIR, WORKSPACE_DIR, env_int, logger
-from nucleo.sandbox import comando_da_eseguire, esegui_comando, quote_shell
+from nucleo.sandbox import comando_da_eseguire, esegui_comando, limiti_processo, prepara_rete, quote_shell
 from nucleo.server import UserError, tool
 from nucleo.utilita import fmt_durata, tronca
 from nucleo.workspace import IdConversazione, cartella_lavoro, env_sicuro, percorso_workspace, relativo
 
 TERMINAL_MAX_OUTPUT = env_int("TERMINAL_MAX_OUTPUT", 12000)
 TERMINAL_MAX_TIMEOUT = env_int("TERMINAL_MAX_TIMEOUT", 900)
+TERMINAL_MAX_LOG_MB = env_int("TERMINAL_MAX_LOG_MB", 20)
 
 
 def _taglia_output(testo: str) -> str:
     return tronca(testo, TERMINAL_MAX_OUTPUT, coda=TERMINAL_MAX_OUTPUT * 2 // 3)
+
+
+async def _registra_output(proc: asyncio.subprocess.Process, log: Path) -> None:
+    """Scrive l'output del processo nel suo log, tenendo al massimo TERMINAL_MAX_LOG_MB (conserva la parte finale)."""
+    limite = max(1, TERMINAL_MAX_LOG_MB) * 1024 * 1024
+    fh = open(log, "wb")  # noqa: SIM115 - riaperto quando il log viene accorciato
+    try:
+        while dati := await proc.stdout.read(65536):
+            fh.write(dati)
+            fh.flush()
+            if fh.tell() > limite:
+                fh.close()
+                coda = log.read_bytes()[-(limite // 2) :]
+                fh = open(log, "wb")  # noqa: SIM115
+                fh.write(b"[... inizio del log rimosso: troppo lungo ...]\n" + coda)
+    finally:
+        fh.close()
+    await proc.wait()
 
 
 class GestoreProcessi:
@@ -39,20 +58,23 @@ class GestoreProcessi:
         if len(attivi) >= 10:
             raise UserError("Troppi processi in background (max 10): terminane qualcuno.")
         jid = secrets.token_hex(3)
+        await prepara_rete()
         argomenti = comando_da_eseguire(comando, cwd, base)
         self.cartella.mkdir(parents=True, exist_ok=True)
         log = self.cartella / f"{jid}.log"
-        fh = open(log, "wb")
         proc = await asyncio.create_subprocess_exec(
             *argomenti,
             cwd=str(cwd),
-            stdout=fh,
+            stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             env=env_sicuro(base),
             start_new_session=True,
+            preexec_fn=limiti_processo,
         )
-        fh.close()
+        registro = asyncio.get_running_loop().create_task(_registra_output(proc, log))
+        self._avvisi.add(registro)
+        registro.add_done_callback(self._avvisi.discard)
         self.jobs[jid] = {
             "proc": proc,
             "comando": comando,

@@ -5,6 +5,7 @@ import base64
 import contextlib
 import re
 import xml.etree.ElementTree as ET
+from typing import Literal
 from urllib.parse import parse_qs, quote_plus, urlparse
 
 from nucleo.browser import BROWSER, PLAYWRIGHT_DISPONIBILE, accetta_cookie
@@ -147,21 +148,35 @@ def _cerca_ddg(query: str, n: int) -> list[dict]:
         "Cerca sul web (Google, con ripiego automatico su DuckDuckGo e Bing) e restituisce i primi risultati "
         "organici: titolo, URL e descrizione. Usalo quando non sei sicuro di un'informazione, per dati "
         "aggiornati o per verificare un'ipotesi; poi leggi le pagine più utili con leggi_pagina_web. "
-        "Per notizie recenti preferisci cerca_notizie, per immagini cerca_immagini."
+        "tipo='notizie': notizie più recenti (Google News, in italiano) con fonte, data e link, per attualità, "
+        "risultati sportivi, ultime notizie. tipo='immagini': titolo, URL dell'immagine e pagina di origine, con "
+        "le anteprime allegate (mostra_anteprime) così puoi VEDERLE e scegliere; per mostrarne una all'utente "
+        "scrivi nella risposta ![descrizione](URL_immagine)."
     ),
     read_only=True,
     annunci=[
         "Effettuo una ricerca online…",
         "Cerco su internet…",
         "Cerco online…",
-        "Cerco sul web…",
+        "Controllo le ultime notizie…",
         "Cerco risultati online…",
     ],
 )
-async def cerca_online(query: str, num_risultati: int = 10) -> str:
+async def cerca_online(
+    query: str,
+    tipo: Literal["web", "notizie", "immagini"] = "web",
+    num_risultati: int = 0,
+    mostra_anteprime: bool = True,
+) -> str | list:
     query = (query or "").strip()
     if not query:
         raise UserError("Query vuota.")
+    if tipo == "notizie":
+        return await _cerca_notizie(query, num_risultati or 8)
+    if tipo == "immagini":
+        from tools.immagini import cerca_immagini
+
+        return await cerca_immagini(query, num_risultati or 4, mostra_anteprime)
     n = max(1, min(int(num_risultati or 10), 20))
     errori = []
     motori = []
@@ -185,23 +200,7 @@ async def cerca_online(query: str, num_risultati: int = 10) -> str:
     return f"Nessun risultato per '{query}'. Dettagli: " + "; ".join(errori)
 
 
-@tool(
-    "cerca_notizie",
-    title="Cerca notizie",
-    description=(
-        "Cerca le notizie più recenti su un argomento (Google News, in italiano) con titolo, fonte, data e link. "
-        "Usalo per attualità, eventi recenti, risultati sportivi, ultime notizie."
-    ),
-    read_only=True,
-    annunci=[
-        "Controllo le ultime notizie…",
-        "Cerco le notizie…",
-        "Vedo cosa c'è di nuovo…",
-        "Guardo il notiziario…",
-        "Cerco le notizie del momento…",
-    ],
-)
-async def cerca_notizie(argomento: str, num_risultati: int = 8) -> str:
+async def _cerca_notizie(argomento: str, num_risultati: int) -> str:
     n = max(1, min(int(num_risultati or 8), 25))
     url = f"{GOOGLE_NEWS_RSS}?q={quote_plus(argomento)}&hl=it&gl=IT&ceid=IT:it"
     try:

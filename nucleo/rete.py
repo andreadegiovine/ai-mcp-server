@@ -2,10 +2,10 @@
 
 import base64
 import contextlib
-import functools
 import io
 import ipaddress
 import socket
+import time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -41,9 +41,24 @@ HTTP.mount(
 )
 
 
-@functools.lru_cache(maxsize=1024)
+_CACHE_HOST: dict[str, tuple[float, bool]] = {}
+_CACHE_HOST_SECONDI = 60
+
+
 def _host_privato(host: str) -> bool:
+    """True se il nome punta alla rete locale. Risultato in cache per un minuto (i DNS cambiano)."""
     host = host.strip("[]").lower()
+    voce = _CACHE_HOST.get(host)
+    if voce and voce[0] > time.monotonic():
+        return voce[1]
+    esito = _calcola_host_privato(host)
+    if len(_CACHE_HOST) > 2048:
+        _CACHE_HOST.clear()
+    _CACHE_HOST[host] = (time.monotonic() + _CACHE_HOST_SECONDI, esito)
+    return esito
+
+
+def _calcola_host_privato(host: str) -> bool:
     if host in ("localhost", "localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
         return True
     try:

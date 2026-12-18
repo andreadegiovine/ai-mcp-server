@@ -7,9 +7,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from mcp.server.fastmcp import Context
+
 from nucleo.configurazione import DATA_DIR, TZ, TZ_NAME, env_bool, env_lista, env_str
+from nucleo.invii import chiedi_conferma, prendi_attesa, registra_invio
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import GIORNI_BREVI, fmt_dt, now, parse_data_ora, tronca
+from nucleo.workspace import IdConversazioneFacoltativo
 
 GOOGLE_SA_FILE = env_str("GOOGLE_SERVICE_ACCOUNT_FILE")
 GOOGLE_TOKEN_FILE = env_str("GOOGLE_OAUTH_TOKEN_FILE", str(DATA_DIR / "google_token.json"))
@@ -111,7 +115,8 @@ def _formatta_evento(ev: dict, cal: str) -> str:
     title="Eventi del calendario",
     description=(
         "Elenca gli eventi del Google Calendar in un intervallo. Senza date mostra i prossimi 'giorni' (default 7). "
-        "'da'/'a' accettano 'oggi', 'domani', '18/11/2026', '2026-11-18 15:00'. 'cerca' filtra per testo."
+        "'da'/'a' accettano 'oggi', 'domani', '18/11/2026', '2026-11-18 15:00'. 'cerca' filtra per testo. "
+        "Con elenca_calendari=true restituisce invece i calendari accessibili con il loro ID (per 'calendario')."
     ),
     group="calendar",
     read_only=True,
@@ -123,7 +128,11 @@ def _formatta_evento(ev: dict, cal: str) -> str:
         "Controllo cosa è in programma…",
     ],
 )
-async def calendario_eventi(da: str = "", a: str = "", giorni: int = 7, cerca: str = "", calendario: str = "") -> str:
+async def calendario_eventi(
+    da: str = "", a: str = "", giorni: int = 7, cerca: str = "", calendario: str = "", elenca_calendari: bool = False
+) -> str:
+    if elenca_calendari:
+        return await _elenco_calendari()
     inizio = parse_data_ora(da)[0] if da.strip() else now()
     if a.strip():
         fine, ha_ora = parse_data_ora(a)
@@ -184,36 +193,25 @@ def _corpo_tempi(inizio: str, fine: str, durata_minuti: int, tutto_il_giorno: bo
     return ({"dateTime": dt_i.isoformat(), "timeZone": TZ_NAME}, {"dateTime": dt_f.isoformat(), "timeZone": TZ_NAME})
 
 
-@tool(
-    "calendario_crea_evento",
-    title="Crea evento nel calendario",
-    description=(
-        "Crea un evento nel Google Calendar. 'inizio' es. '2026-11-20 15:00' o 'domani 9:30'; 'fine' opzionale "
-        "(altrimenti usa durata_minuti, default 60). Se l'inizio non ha ora o tutto_il_giorno=true crea un evento "
-        "di un'intera giornata. promemoria_minuti aggiunge una notifica (es. 30)."
-    ),
-    group="calendar",
-    annunci=[
-        "Creo l'evento…",
-        "Annoto l'evento in agenda…",
-        "Aggiungo l'evento al calendario…",
-        "Scrivo l'evento sul calendario…",
-        "Registro l'evento…",
-    ],
-)
-async def calendario_crea_evento(
+def _promemoria(minuti: int) -> dict:
+    return {"useDefault": False, "overrides": [{"method": "popup", "minutes": max(0, int(minuti))}]}
+
+
+async def _crea_evento(
     titolo: str,
     inizio: str,
-    fine: str = "",
-    durata_minuti: int = 60,
-    tutto_il_giorno: bool = False,
-    descrizione: str = "",
-    luogo: str = "",
-    promemoria_minuti: int | None = None,
-    calendario: str = "",
+    fine: str,
+    durata_minuti: int,
+    tutto_il_giorno: bool,
+    descrizione: str,
+    luogo: str,
+    promemoria_minuti: int | None,
+    calendario: str,
 ) -> str:
     if not titolo.strip():
-        raise UserError("Il titolo è obbligatorio.")
+        raise UserError("Per creare un evento il titolo è obbligatorio.")
+    if not inizio.strip():
+        raise UserError("Per creare un evento indica l'inizio (es. 'domani 9:30').")
     start, end = _corpo_tempi(inizio, fine, durata_minuti, tutto_il_giorno)
     corpo: dict[str, Any] = {"summary": titolo.strip(), "start": start, "end": end}
     if descrizione:
@@ -221,10 +219,7 @@ async def calendario_crea_evento(
     if luogo:
         corpo["location"] = luogo
     if promemoria_minuti is not None:
-        corpo["reminders"] = {
-            "useDefault": False,
-            "overrides": [{"method": "popup", "minutes": max(0, int(promemoria_minuti))}],
-        }
+        corpo["reminders"] = _promemoria(promemoria_minuti)
     cal = _cal_id(calendario)
     ev = await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.events().insert(calendarId=cal, body=corpo))
     return (
@@ -234,30 +229,15 @@ async def calendario_crea_evento(
     )
 
 
-@tool(
-    "calendario_modifica_evento",
-    title="Modifica evento del calendario",
-    description=(
-        "Modifica un evento esistente (ottieni l'id con calendario_eventi). Specifica solo i campi da cambiare. "
-        "Se cambi solo 'inizio' la durata originale viene mantenuta."
-    ),
-    group="calendar",
-    annunci=[
-        "Modifico l'evento…",
-        "Aggiorno l'evento in agenda…",
-        "Correggo l'evento…",
-        "Aggiorno i dettagli dell'evento…",
-        "Modifico i dati dell'evento…",
-    ],
-)
-async def calendario_modifica_evento(
+async def _modifica_evento(
     event_id: str,
-    titolo: str = "",
-    inizio: str = "",
-    fine: str = "",
-    descrizione: str | None = None,
-    luogo: str | None = None,
-    calendario: str = "",
+    titolo: str,
+    inizio: str,
+    fine: str,
+    descrizione: str | None,
+    luogo: str | None,
+    promemoria_minuti: int | None,
+    calendario: str,
 ) -> str:
     cal = _cal_id(calendario)
     patch: dict[str, Any] = {}
@@ -267,6 +247,8 @@ async def calendario_modifica_evento(
         patch["description"] = descrizione
     if luogo is not None:
         patch["location"] = luogo
+    if promemoria_minuti is not None:
+        patch["reminders"] = _promemoria(promemoria_minuti)
     if inizio.strip() or fine.strip():
         ev = await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.events().get(calendarId=cal, eventId=event_id))
         vecchio_i, intero = _evento_dt(ev["start"])
@@ -291,9 +273,60 @@ async def calendario_modifica_evento(
 
 
 @tool(
+    "calendario_salva_evento",
+    title="Salva evento nel calendario",
+    description=(
+        "Crea un evento nel Google Calendar o, con event_id (da calendario_eventi), ne modifica uno esistente. "
+        "Per creare servono 'titolo' e 'inizio' (es. '2026-11-20 15:00' o 'domani 9:30'); 'fine' è facoltativa "
+        "(altrimenti durata_minuti, default 60); se l'inizio non ha ora o tutto_il_giorno=true l'evento dura "
+        "l'intera giornata. Per modificare indica solo i campi da cambiare: se cambi solo 'inizio' la durata resta "
+        "quella originale. promemoria_minuti aggiunge una notifica (es. 30)."
+    ),
+    group="calendar",
+    annunci=[
+        "Annoto l'evento in agenda…",
+        "Aggiorno il calendario…",
+        "Scrivo l'evento sul calendario…",
+        "Registro l'evento…",
+        "Sistemo l'agenda…",
+    ],
+)
+async def calendario_salva_evento(
+    event_id: str = "",
+    titolo: str = "",
+    inizio: str = "",
+    fine: str = "",
+    durata_minuti: int = 60,
+    tutto_il_giorno: bool = False,
+    descrizione: str | None = None,
+    luogo: str | None = None,
+    promemoria_minuti: int | None = None,
+    calendario: str = "",
+) -> str:
+    if event_id.strip():
+        return await _modifica_evento(
+            event_id.strip(), titolo, inizio, fine, descrizione, luogo, promemoria_minuti, calendario
+        )
+    return await _crea_evento(
+        titolo,
+        inizio,
+        fine,
+        durata_minuti,
+        tutto_il_giorno,
+        descrizione or "",
+        luogo or "",
+        promemoria_minuti,
+        calendario,
+    )
+
+
+@tool(
     "calendario_elimina_evento",
     title="Elimina evento dal calendario",
-    description="Elimina un evento dal Google Calendar. Chiedi conferma all'utente e poi richiama con conferma=true.",
+    description=(
+        "Elimina un evento dal Google Calendar. Richiede SEMPRE la conferma dell'utente: la prima chiamata "
+        "restituisce la domanda da fare; solo dopo il sì richiama con il codice_conferma ricevuto."
+    ),
     group="calendar",
     destructive=True,
     annunci=[
@@ -304,34 +337,41 @@ async def calendario_modifica_evento(
         "Gestisco la cancellazione…",
     ],
 )
-async def calendario_elimina_evento(event_id: str, conferma: bool = False, calendario: str = "") -> str:
-    cal = _cal_id(calendario)
-    ev = await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.events().get(calendarId=cal, eventId=event_id))
-    if not conferma:
-        return (
-            "Stai per eliminare:\n"
-            + _formatta_evento(ev, cal)
-            + "\nChiedi conferma all'utente e poi richiama con conferma=true."
+async def calendario_elimina_evento(
+    event_id: str = "",
+    calendario: str = "",
+    codice_conferma: str = "",
+    id_conversazione: IdConversazioneFacoltativo = None,
+    ctx: Context | None = None,
+) -> str:
+    if codice_conferma.strip():
+        dati = prendi_attesa(codice_conferma, "calendario_elimina", id_conversazione)
+    else:
+        cal = _cal_id(calendario)
+        if not event_id.strip():
+            raise UserError("Indica l'event_id dell'evento da eliminare (vedi calendario_eventi).")
+        ev = await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.events().get(calendarId=cal, eventId=event_id))
+        dati = {"cal": cal, "event_id": event_id, "titolo": ev.get("summary", "")}
+        frase = f"Elimino l'evento «{dati['titolo'] or 'senza titolo'}» dal calendario?"
+        attesa = await chiedi_conferma(
+            ctx,
+            "calendario_elimina",
+            dati,
+            frase,
+            _formatta_evento(ev, cal),
+            "calendario_elimina_evento",
+            id_conversazione,
         )
-    await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.events().delete(calendarId=cal, eventId=event_id))
-    return f"Evento «{ev.get('summary', '')}» eliminato."
+        if attesa is not None:
+            return attesa
+    await asyncio.to_thread(
+        CALENDARIO.esegui, lambda s: s.events().delete(calendarId=dati["cal"], eventId=dati["event_id"])
+    )
+    registra_invio(f"CALENDARIO eliminato «{dati['titolo']}» ({dati['event_id']})")
+    return f"Evento «{dati['titolo']}» eliminato."
 
 
-@tool(
-    "calendario_lista",
-    title="Elenco dei calendari",
-    description="Elenca i calendari Google accessibili con il loro ID (da usare nel parametro 'calendario').",
-    group="calendar",
-    read_only=True,
-    annunci=[
-        "Controllo l'agenda…",
-        "Leggo gli eventi in programma…",
-        "Vedo cosa c'è in calendario…",
-        "Consulto il calendario…",
-        "Sfoglio la lista degli eventi…",
-    ],
-)
-async def calendario_lista() -> str:
+async def _elenco_calendari() -> str:
     res = await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.calendarList().list())
     righe = [
         f"- {c.get('summary')} — id: {c['id']}{' (principale)' if c.get('primary') else ''} [{c.get('accessRole')}]"

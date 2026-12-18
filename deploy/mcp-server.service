@@ -24,6 +24,13 @@ ExecStart=/opt/mcp-server/venv/bin/python /opt/mcp-server/mcp_server.py
 Restart=on-failure
 RestartSec=5
 
+# Limiti di risorse del servizio (server, browser e comandi dell'agente): un comando che esaurisce la memoria
+# o lancia migliaia di processi viene fermato senza bloccare il container. Con OOMPolicy=continue, se il kernel
+# termina un comando per memoria esaurita, il server resta attivo.
+MemoryMax=80%
+TasksMax=1024
+OOMPolicy=continue
+
 # Hardening: il resto del sistema e' in sola lettura per il server e per i comandi dell'agente
 NoNewPrivileges=yes
 ProtectSystem=strict

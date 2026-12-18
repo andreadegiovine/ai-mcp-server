@@ -6,6 +6,41 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-18 · Revisione di sicurezza e risorse, strumenti accorpati e nuovi strumenti
+
+### Problemi trovati nell'analisi del codice
+- serrature e garage si sbloccavano con `conferma=true`, un parametro che il modello poteva passare da solo; l'eliminazione di un evento del calendario non chiedeva conferma
+- i codici di conferma valevano in qualunque conversazione
+- il terminale condivideva la rete del server: dalla sandbox si raggiungevano Home Assistant, il router e gli altri dispositivi della LAN
+- nessun limite a output, file scritti e log dei processi in background; nessun limite di memoria al servizio; le cartelle delle conversazioni non venivano mai cancellate
+- il browser poteva essere portato in rete locale con un DNS che cambia risposta tra il controllo e la connessione
+- i timer creati o annullati a voce direttamente con Alexa non risultavano al server
+- `file_leggi` restituiva fino a 60.000 caratteri; la memoria si leggeva solo per intero
+- token e password nei comandi del terminale finivano nei log; i link ai file non erano revocabili; la suite di test era un unico file di oltre 2000 righe
+- 57 strumenti, molti simili tra loro: troppi per un modello locale
+
+### Attività svolte
+- ✅ **Conferme**: serrature, allarmi, garage e cancelli con `codice_conferma` (o modulo interattivo); eliminazione degli eventi del calendario con conferma; codici legati alla conversazione (`id_conversazione`)
+- ✅ **Rete separata del terminale** (`TERMINAL_RETE=filtrata`): la sandbox non ha più la rete del server; esce solo dal nuovo proxy filtrante (`nucleo/proxy_rete.py`), che applica le regole anti-SSRF e si collega all'IP verificato. Anche il browser passa da lì (anti DNS rebinding); `BROWSER_PROXY` diventa il proxy a monte
+- ✅ **Risorse**: `TERMINAL_MAX_FILE_MB`, output con inizio e fine, log dei processi entro `TERMINAL_MAX_LOG_MB`, `MemoryMax`/`TasksMax` nel servizio systemd, pulizia delle conversazioni inattive (`PULIZIA_GIORNI_CONVERSAZIONI`)
+- ✅ **Timer sincronizzati con gli Echo**: `timer_gestisci` legge timer e sveglie dal bridge, mostra quelli creati a voce, toglie quelli annullati sull'Echo
+- ✅ **Letture più leggere**: `file_leggi` a 150 righe e `FILE_LEGGI_MAX_CARATTERI`; memoria con ricerca per pertinenza e le voci recenti nelle istruzioni del server
+- ✅ **Minori**: segreti mascherati in tutti i log, revoca dei link (`link_file(revoca=true)`), test divisi in `tests/sezioni/` (eseguibili anche per area)
+- ✅ **Accorpamenti** (da 57 a 41 strumenti; con i 9 nuovi sono 50): `memoria`, `rubrica`, `timer_gestisci`, `musica_controlla` (stato e coda), `naviga_azione` (stato, chiudi), `calendario_salva_evento` ed elenco dei calendari in `calendario_eventi`, `file_cerca` (elenco), `cerca_online(tipo=web|notizie|immagini)`, panoramica in `hass_cerca_entita`, stato del repository in `github_commit`
+- ✅ **Nuovi strumenti**: `annuncia`, `radio` (radio-browser.info, in diretta sull'Echo), `riepilogo_giornata`, `liste` (todo di Home Assistant), `hass_programma` (azioni a orario con le stesse regole e conferme), `hass_telecamera`, `posta` (IMAP in sola lettura), `notifica_telefono`, `registro_attivita`
+- ✅ Test: **387/387 controlli superati**
+
+### Decisioni prese
+- Rete separata con un proxy invece di pasta/slirp4netns: da soli non bloccano la rete locale
+- Non fatti, su indicazione dell'utente: chiave API obbligatoria, isolamento tra più utenti, ricerca Google tramite API, lettore musicale per Echo separati, profili di strumenti
+- Le azioni programmate ricontrollano le regole all'esecuzione e non partono se il server era spento da più di un'ora all'orario previsto
+
+### Prossimi passi
+- ⏳ Ricopiare il servizio systemd sul container (limiti di memoria) e verificare che `git`, `pip` e `npm` funzionino con la rete filtrata
+- ⏳ Provare dal vivo radio, annunci, liste, telecamere, posta e notifiche sul telefono
+
+---
+
 ## 2026-12-17 · Storico di Home Assistant: periodi liberi e statistiche a lungo termine
 
 ### Problemi trovati

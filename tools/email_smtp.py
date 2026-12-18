@@ -77,7 +77,8 @@ def _invia_email_sync(dati: dict) -> None:
         "Invia un'email (testo semplice, con eventuali allegati). destinatario: 'io' per l'utente stesso "
         "(es. 'mandamela per email'), il nome di un contatto della rubrica (es. 'amministratore condominio') "
         "oppure un indirizzo email. Se il recapito non è in rubrica lo strumento ti dice cosa chiedere "
-        "all'utente e di salvarlo con rubrica_salva. L'invio richiede SEMPRE la conferma dell'utente: la prima "
+        "all'utente e di salvarlo con rubrica (azione='salva'). L'invio richiede SEMPRE la conferma "
+        "dell'utente: la prima "
         "chiamata prepara l'email e ti restituisce la domanda di conferma; solo dopo il sì dell'utente "
         "richiami lo strumento con il codice_conferma ricevuto. allegati: URL di immagini/file o percorsi "
         "del workspace "
@@ -103,7 +104,7 @@ async def invia_email(
     ctx: Context | None = None,
 ) -> str:
     if codice_conferma.strip():
-        dati = prendi_attesa(codice_conferma, "email")
+        dati = prendi_attesa(codice_conferma, "email", id_conversazione)
     else:
         if not testo.strip():
             raise UserError("Il testo dell'email è vuoto.")
@@ -125,7 +126,7 @@ async def invia_email(
         anteprima = f"A: {indirizzo}\nOggetto: {dati['oggetto']}\nTesto:\n{tronca(dati['testo'], 1500)}" + (
             f"\nAllegati: {len(dati['allegati'])}" if dati["allegati"] else ""
         )
-        attesa = await chiedi_conferma(ctx, "email", dati, frase, anteprima, "invia_email")
+        attesa = await chiedi_conferma(ctx, "email", dati, frase, anteprima, "invia_email", id_conversazione)
         if attesa is not None:
             return attesa
     await asyncio.to_thread(_invia_email_sync, dati)

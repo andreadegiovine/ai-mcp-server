@@ -1,33 +1,47 @@
-"""Strumenti: memoria permanente delle informazioni sull'utente."""
+"""Strumenti: memoria permanente delle informazioni sull'utente.
+
+Le voci più recenti vengono anche aggiunte alle istruzioni del server (MEMORIA_NELLE_ISTRUZIONI caratteri), così
+un client che le trasmette al modello le ha già all'inizio della conversazione, senza leggere tutta la memoria.
+"""
 
 import secrets
+from typing import Literal
 
-from nucleo.configurazione import DATA_DIR
-from nucleo.server import UserError, tool
+from nucleo.configurazione import DATA_DIR, env_int
+from nucleo.server import ISTRUZIONI, UserError, mcp, tool
 from nucleo.utilita import JsonStore, normalizza, now
 
 MEMORIA = JsonStore(DATA_DIR / "memoria.json", [])
+MEMORIA_MAX_RISULTATI = env_int("MEMORIA_MAX_RISULTATI", 20)
+MEMORIA_NELLE_ISTRUZIONI = env_int("MEMORIA_NELLE_ISTRUZIONI", 1500)
 
 
-@tool(
-    "memoria_salva",
-    title="Salva in memoria",
-    description=(
-        "Salva in modo permanente un'informazione utile sull'utente o sul contesto (preferenze, nomi, "
-        "abitudini, dati ricorrenti) per ricordarla nelle conversazioni future. Usa testi brevi e autonomi."
-    ),
-    annunci=[
-        "Salvo in memoria…",
-        "Annoto nella memoria…",
-        "Memorizzo…",
-        "Salvo per il futuro…",
-        "Aggiungo ai miei appunti…",
-    ],
-)
-async def memoria_salva(testo: str, categoria: str = "generale") -> str:
+def aggiorna_istruzioni() -> None:
+    """Aggiunge alle istruzioni del server le voci di memoria più recenti (per le nuove sessioni)."""
+    testo = ISTRUZIONI
+    if MEMORIA_NELLE_ISTRUZIONI > 0:
+        righe, totale = [], 0
+        for m in reversed(MEMORIA.load()):
+            riga = f"- {m['testo']}"
+            if totale + len(riga) > MEMORIA_NELLE_ISTRUZIONI:
+                break
+            righe.append(riga)
+            totale += len(riga) + 1
+        if righe:
+            testo += "\n\nCose che sai già sull'utente (dalla memoria; per il resto usa lo strumento memoria):\n"
+            testo += "\n".join(reversed(righe))
+    mcp._mcp_server.instructions = testo
+
+
+def _pertinenza(voce: dict, parole: list[str]) -> int:
+    testo = normalizza(voce["testo"] + " " + voce["categoria"])
+    return sum(1 for p in parole if p in testo)
+
+
+def _salva(testo: str, categoria: str) -> str:
     testo = testo.strip()
     if not testo:
-        raise UserError("Testo vuoto.")
+        raise UserError("Indica il testo da ricordare.")
     if len(testo) > 2000:
         raise UserError("Testo troppo lungo (max 2000 caratteri).")
     dati = MEMORIA.load()
@@ -42,53 +56,67 @@ async def memoria_salva(testo: str, categoria: str = "generale") -> str:
     }
     dati.append(voce)
     MEMORIA.save(dati)
+    aggiorna_istruzioni()
     return f"Salvato in memoria (id {voce['id']}, categoria {voce['categoria']})."
 
 
+def _cerca(testo: str) -> str:
+    dati = MEMORIA.load()
+    totale = len(dati)
+    parole = normalizza(testo).split()
+    if parole:
+        punteggi = [(_pertinenza(m, parole), i, m) for i, m in enumerate(dati)]
+        dati = [m for p, _, m in sorted(punteggi, key=lambda x: (-x[0], -x[1])) if p > 0]
+    else:
+        dati = list(reversed(dati))  # le più recenti prima
+    if not dati:
+        return "Nessuna informazione in memoria" + (f" per '{testo}'." if testo.strip() else ".")
+    mostrati = dati[:MEMORIA_MAX_RISULTATI]
+    righe = [f"[{m['id']}] ({m['categoria']}) {m['testo']}" for m in mostrati]
+    if parole:
+        intestazione = f"{len(dati)} voci pertinenti su {totale} (le più pertinenti prima):"
+    else:
+        intestazione = f"{totale} voci in memoria (le più recenti prima):"
+    if len(dati) > len(mostrati):
+        righe.append(f"(altre {len(dati) - len(mostrati)}: cerca con parole più precise)")
+    return intestazione + "\n" + "\n".join(righe)
+
+
+def _elimina(id_voce: str) -> str:
+    dati = MEMORIA.load()
+    nuovi = [m for m in dati if m["id"] != id_voce.strip()]
+    if len(nuovi) == len(dati):
+        raise UserError(f"Nessuna voce con id '{id_voce}' (cercala prima con azione='cerca').")
+    MEMORIA.save(nuovi)
+    aggiorna_istruzioni()
+    return f"Voce {id_voce} eliminata."
+
+
 @tool(
-    "memoria_leggi",
-    title="Leggi memoria",
+    "memoria",
+    title="Memoria",
     description=(
-        "Legge le informazioni salvate in memoria. Senza parametri restituisce tutto; con 'cerca' filtra "
-        "per parole chiave o categoria. Consultala all'inizio delle conversazioni personali."
+        "Memoria permanente sull'utente (preferenze, nomi, abitudini, dati ricorrenti), valida in tutte le "
+        "conversazioni. azione='salva' con 'testo' breve e autonomo (e 'categoria'); azione='cerca' con parole "
+        "chiave in 'testo' (vuoto = le voci più recenti), da usare nelle conversazioni personali; "
+        "azione='elimina' con l'id della voce."
     ),
-    read_only=True,
     annunci=[
         "Controllo i miei appunti…",
-        "Controllo in memoria…",
-        "Vedo cosa ricordo…",
         "Consulto la memoria…",
-        "Rileggo quello che ho annotato…",
+        "Annoto nella memoria…",
+        "Vedo cosa ricordo…",
+        "Aggiorno i miei appunti…",
     ],
 )
-async def memoria_leggi(cerca: str = "") -> str:
-    dati = MEMORIA.load()
-    if cerca.strip():
-        toks = normalizza(cerca).split()
-        dati = [m for m in dati if all(t in normalizza(m["testo"] + " " + m["categoria"]) for t in toks)]
-    if not dati:
-        return "Nessuna informazione in memoria" + (f" per '{cerca}'." if cerca else ".")
-    righe = [f"[{m['id']}] ({m['categoria']}) {m['testo']}" for m in dati]
-    return f"{len(dati)} voci in memoria:\n" + "\n".join(righe)
+async def memoria(
+    azione: Literal["salva", "cerca", "elimina"] = "cerca", testo: str = "", categoria: str = "generale", id: str = ""
+) -> str:
+    if azione == "salva":
+        return _salva(testo, categoria)
+    if azione == "elimina":
+        return _elimina(id or testo)
+    return _cerca(testo)
 
 
-@tool(
-    "memoria_elimina",
-    title="Elimina dalla memoria",
-    description="Elimina una voce dalla memoria tramite il suo id (vedi memoria_leggi).",
-    destructive=True,
-    annunci=[
-        "Cancello dalla memoria…",
-        "Rimuovo l'annotazione…",
-        "Dimentico l'informazione…",
-        "Tolgo il ricordo dalla memoria…",
-        "Elimino l'annotazione…",
-    ],
-)
-async def memoria_elimina(id: str) -> str:
-    dati = MEMORIA.load()
-    nuovi = [m for m in dati if m["id"] != id.strip()]
-    if len(nuovi) == len(dati):
-        raise UserError(f"Nessuna voce con id '{id}'.")
-    MEMORIA.save(nuovi)
-    return f"Voce {id} eliminata."
+aggiorna_istruzioni()

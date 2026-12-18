@@ -28,22 +28,34 @@ _IN_ATTESA: dict[str, dict] = {}
 ATTESA_SECONDI = 900
 
 
-def crea_attesa(tipo: str, dati: dict) -> str:
+def crea_attesa(tipo: str, dati: dict, conversazione: str | None = None) -> str:
     adesso = time.time()
     for k in [k for k, v in _IN_ATTESA.items() if v["scade"] < adesso]:
         _IN_ATTESA.pop(k, None)
     codice = secrets.token_hex(3).upper()
-    _IN_ATTESA[codice] = {"tipo": tipo, "dati": dati, "scade": adesso + ATTESA_SECONDI}
+    _IN_ATTESA[codice] = {
+        "tipo": tipo,
+        "dati": dati,
+        "scade": adesso + ATTESA_SECONDI,
+        "conversazione": (conversazione or "").strip(),
+    }
     return codice
 
 
-def prendi_attesa(codice: str, tipo: str) -> dict:
-    voce = _IN_ATTESA.get(codice.strip().upper())
+def prendi_attesa(codice: str, tipo: str, conversazione: str | None = None) -> dict:
+    """Consuma il codice. Se è nato in una conversazione, vale solo in quella (stesso id_conversazione)."""
+    chiave = codice.strip().upper()
+    voce = _IN_ATTESA.get(chiave)
     if not voce or voce["tipo"] != tipo or voce["scade"] < time.time():
         raise UserError(
             "Codice di conferma non valido, già usato o scaduto: prepara di nuovo l'invio e chiedi conferma all'utente."
         )
-    _IN_ATTESA.pop(codice.strip().upper(), None)
+    if voce["conversazione"] and voce["conversazione"] != (conversazione or "").strip():
+        raise UserError(
+            "Il codice di conferma appartiene a un'altra conversazione: usalo con lo stesso id_conversazione "
+            "della richiesta, oppure prepara di nuovo l'operazione."
+        )
+    _IN_ATTESA.pop(chiave, None)
     return voce["dati"]
 
 
@@ -65,21 +77,29 @@ async def conferma_interattiva(ctx: Context | None, messaggio: str) -> bool | No
 
 
 async def chiedi_conferma(
-    ctx: Context | None, tipo: str, dati: dict, frase: str, anteprima: str, nome_tool: str
+    ctx: Context | None,
+    tipo: str,
+    dati: dict,
+    frase: str,
+    anteprima: str,
+    nome_tool: str,
+    conversazione: str | None = None,
 ) -> str | None:
     """None = confermato (procedi con l'invio); altrimenti il testo da restituire al modello."""
     esito = await conferma_interattiva(ctx, f"{frase}\n\n{anteprima}")
     if esito is True:
         return None
     if esito is False:
-        return "L'utente non ha confermato: invio annullato."
-    codice = crea_attesa(tipo, dati)
+        return "L'utente non ha confermato: operazione annullata."
+    codice = crea_attesa(tipo, dati, conversazione)
+    altri = f" e id_conversazione='{conversazione.strip()}'" if (conversazione or "").strip() else ""
     return (
-        "Invio NON ancora effettuato: serve la conferma esplicita dell'utente.\n"
+        "Operazione NON ancora eseguita: serve la conferma esplicita dell'utente.\n"
         f"Frase da dire, in italiano (usala così com'è):\n{frase}\n\n"
         f"Anteprima (per te, non leggerla tutta):\n{anteprima}\n\n"
         f"Solo se l'utente conferma (es. 'sì', 'ok', 'manda'), richiama {nome_tool} con "
-        f"codice_conferma='{codice}' e nessun altro parametro. Se rifiuta o chiede modifiche, non usare il codice. "
+        f"codice_conferma='{codice}'{altri} e nessun altro parametro. "
+        "Se rifiuta o chiede modifiche, non usare il codice. "
         f"Non dire il codice all'utente. Il codice vale una sola volta e scade tra {ATTESA_SECONDI // 60} minuti."
     )
 

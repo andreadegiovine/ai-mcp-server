@@ -14,15 +14,18 @@ from typing import Any
 from urllib.parse import quote
 
 import requests
+from mcp.server.fastmcp import Context
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect as ws_connect
 
 from nucleo.configurazione import DATA_DIR, TZ, env_bool, env_int, env_lista, env_str, logger
+from nucleo.invii import chiedi_conferma, prendi_attesa
 from nucleo.manutenzione import scrivi_registro
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import GIORNI_BREVI, fa_quanto, fmt_dt, normalizza, now, parse_data_ora, tronca
+from nucleo.workspace import IdConversazioneFacoltativo
 
 HASS_URL = env_str("HASS_URL", "http://192.168.178.48:8123").rstrip("/")
 HASS_TOKEN = env_str("HASS_TOKEN")
@@ -162,7 +165,7 @@ class HassClient:
         self._servizi_ts = 0.0
         self.audit = DATA_DIR / "hass_audit.log"
 
-    def _req(self, metodo: str, path: str, **kw) -> Any:
+    def _req(self, metodo: str, path: str, grezzo: bool = False, **kw) -> Any:
         kw.setdefault("timeout", 15)
         try:
             r = self.session.request(metodo, f"{self.url}{path}", **kw)
@@ -183,6 +186,8 @@ class HassClient:
         if r.status_code >= 500:
             raise HassError(f"Errore interno di Home Assistant (HTTP {r.status_code}): {r.text[:200]}")
         r.raise_for_status()
+        if grezzo:
+            return r.content
         ct = r.headers.get("content-type", "")
         return r.json() if "json" in ct else r.text
 
@@ -294,6 +299,9 @@ class HassClient:
             errore = (risposta.get("error") or {}).get("message", "")
             raise HassError(f"Home Assistant ha rifiutato la richiesta delle statistiche: {errore}")
         return (risposta.get("result") or {}).get(entity_id, [])
+
+    def immagine_telecamera(self, entity_id: str) -> bytes:
+        return self._req("GET", f"/api/camera_proxy/{quote(entity_id)}", grezzo=True, timeout=20)
 
     # --- scritture ---
     def chiama_servizio(self, dominio: str, servizio: str, dati: dict, risposta: bool = False) -> Any:
@@ -441,19 +449,23 @@ def cerca_entita(
         "Cerca entità di Home Assistant per nome, stanza/area, tipo o dominio e ne mostra lo stato attuale. "
         "Capisce termini italiani (luce, tapparella, termostato, temperatura, batteria, consumo...). "
         "Esempi: testo='temperatura soggiorno'; testo='mokka autonomia'; dominio='light' area='cucina'. "
-        "Usalo SEMPRE per trovare l'entity_id corretto prima di leggere o controllare un dispositivo."
+        "Usalo SEMPRE per trovare l'entity_id corretto prima di leggere o controllare un dispositivo. "
+        "Senza parametri restituisce la panoramica della casa: entità per dominio, aree e cosa è attivo ora "
+        "(luci accese, dispositivi in funzione, porte/finestre aperte, clima, media, avvisi)."
     ),
     group="hass",
     read_only=True,
     annunci=[
         "Cerco il dispositivo…",
-        "Cerco l'entità…",
+        "Do un'occhiata alla casa…",
         "Vedo se trovo il dispositivo…",
         "Cerco tra le entità…",
         "Cerco tra i dispositivi…",
     ],
 )
 async def hass_cerca_entita(testo: str = "", dominio: str = "", area: str = "", limite: int = 25) -> str:
+    if not (testo.strip() or dominio.strip() or area.strip()):
+        return await _panoramica()
     h = client_hass()
     stati, aree = await asyncio.gather(asyncio.to_thread(h.stati), asyncio.to_thread(h.aree))
     risultati = cerca_entita(stati, aree, testo, dominio, area)
@@ -461,7 +473,7 @@ async def hass_cerca_entita(testo: str = "", dominio: str = "", area: str = "", 
     if not risultati:
         return (
             f"Nessuna entità trovata per testo='{testo}' dominio='{dominio}' area='{area}'. "
-            f"Prova termini diversi o hass_panoramica per vedere domini e aree."
+            f"Prova termini diversi, o hass_cerca_entita senza parametri per vedere domini e aree."
         )
     righe = [formatta_entita(e, aree) for _, e in risultati[:limite]]
     extra = f"\n(+{len(risultati) - limite} altre: affina la ricerca)" if len(risultati) > limite else ""
@@ -500,24 +512,7 @@ async def hass_stato(entity_id: str) -> str:
     return "\n".join(righe)
 
 
-@tool(
-    "hass_panoramica",
-    title="Panoramica della casa",
-    description=(
-        "Riepilogo della casa: numero di entità per dominio, elenco aree, e cosa è attivo ora "
-        "(luci accese, dispositivi in funzione, porte/finestre aperte, clima, media in riproduzione, avvisi)."
-    ),
-    group="hass",
-    read_only=True,
-    annunci=[
-        "Do un'occhiata a tutta la casa…",
-        "Faccio un riepilogo della casa…",
-        "Verifico la situazione della casa…",
-        "Controllo cosa succede in casa…",
-        "Riepilogo lo stato della casa…",
-    ],
-)
-async def hass_panoramica() -> str:
+async def _panoramica() -> str:
     h = client_hass()
     stati, aree = await asyncio.gather(asyncio.to_thread(h.stati, True), asyncio.to_thread(h.aree))
     domini: dict[str, int] = {}
@@ -792,6 +787,23 @@ async def hass_servizi(dominio: str) -> str:
 
 
 _SERVIZI_HOMEASSISTANT = {"turn_on", "turn_off", "toggle", "update_entity"}
+# Verbi per la domanda di conferma ("Confermi: apro Basculante Garage?")
+_AZIONI_VOCALI = {
+    "unlock": "sblocco",
+    "lock": "blocco",
+    "open": "apro",
+    "open_cover": "apro",
+    "close_cover": "chiudo",
+    "stop_cover": "fermo",
+    "toggle": "inverto",
+    "turn_on": "accendo",
+    "turn_off": "spengo",
+    "alarm_disarm": "disattivo l'allarme",
+    "alarm_arm_away": "attivo l'allarme fuori casa",
+    "alarm_arm_home": "attivo l'allarme in casa",
+    "alarm_arm_night": "attivo l'allarme notte",
+    "set_cover_position": "sposto",
+}
 _DOMINI_SENZA_ENTITA = {"notify", "persistent_notification", "script", "scene", "tts"}
 
 
@@ -833,7 +845,8 @@ def _richiede_conferma(entita: dict) -> bool:
         "- scena/script: dominio='scene' servizio='turn_on' entity_id='scene.cinema'\n"
         "- previsioni: dominio='weather' servizio='get_forecasts' dati={\"type\":\"daily\"}\n"
         "entity_id accetta più ID separati da virgola. Trova prima gli ID con hass_cerca_entita. "
-        "Serrature, allarmi, garage e cancelli richiedono conferma=true: chiedi PRIMA il consenso esplicito all'utente."
+        "Serrature, allarmi, garage e cancelli richiedono la conferma dell'utente: la prima chiamata restituisce "
+        "la domanda da fare; solo dopo il sì richiama con il codice_conferma ricevuto."
     ),
     group="hass",
     destructive=True,
@@ -846,11 +859,27 @@ def _richiede_conferma(entita: dict) -> bool:
     ],
 )
 async def hass_esegui_servizio(
-    dominio: str, servizio: str, entity_id: str = "", dati: dict[str, Any] | None = None, conferma: bool = False
+    dominio: str = "",
+    servizio: str = "",
+    entity_id: str = "",
+    dati: dict[str, Any] | None = None,
+    codice_conferma: str = "",
+    id_conversazione: IdConversazioneFacoltativo = None,
+    ctx: Context | None = None,
 ) -> str:
     h = client_hass()
     if HASS_READ_ONLY:
         raise UserError("Home Assistant è configurato in sola lettura (HASS_READ_ONLY=true).")
+    confermato = False
+    if codice_conferma.strip():
+        richiesta = prendi_attesa(codice_conferma, "hass_servizio", id_conversazione)
+        dominio, servizio, entity_id, dati = (
+            richiesta["dominio"],
+            richiesta["servizio"],
+            richiesta["entity_id"],
+            richiesta["dati"],
+        )
+        confermato = True
     dominio, servizio = _controlla_servizio(dominio, servizio)
     ids, dati = _estrai_entita(entity_id, dati)
 
@@ -863,15 +892,26 @@ async def hass_esegui_servizio(
         raise UserError("Specifica entity_id (usa hass_cerca_entita per trovarlo).")
 
     sensibili = await _controlla_entita(h, dominio, ids)
-    if sensibili and not conferma:
-        return (
-            f"AZIONE SENSIBILE: {dominio}.{servizio} su {', '.join(sensibili)}. "
-            f"Chiedi all'utente una conferma esplicita; solo se conferma ripeti la chiamata con conferma=true."
+    if sensibili and not confermato:
+        aree = await asyncio.to_thread(h.aree)
+        stati = {e["entity_id"]: e for e in await asyncio.to_thread(h.stati)}
+        nomi = [(stati.get(i, {}).get("attributes") or {}).get("friendly_name") or i for i in sensibili]
+        frase = f"Confermi: {_AZIONI_VOCALI.get(servizio, servizio.replace('_', ' '))} {', '.join(nomi)}?"
+        anteprima = f"Servizio: {dominio}.{servizio}\nEntità: {', '.join(ids)}" + (
+            f"\nDati: {json.dumps(dati, ensure_ascii=False)}" if dati else ""
         )
+        anteprima += "\n" + "\n".join(formatta_entita(stati[i], aree) for i in sensibili if i in stati)
+        richiesta = {"dominio": dominio, "servizio": servizio, "entity_id": ",".join(ids), "dati": dati}
+        attesa = await chiedi_conferma(
+            ctx, "hass_servizio", richiesta, frase, anteprima, "hass_esegui_servizio", id_conversazione
+        )
+        if attesa is not None:
+            return attesa
+        confermato = True
 
     if ids:
         dati["entity_id"] = ids if len(ids) > 1 else ids[0]
-    h.registra_audit(f"CALL {dominio}.{servizio} {json.dumps(dati, ensure_ascii=False)} conferma={conferma}")
+    h.registra_audit(f"CALL {dominio}.{servizio} {json.dumps(dati, ensure_ascii=False)} confermato={confermato}")
     logger.info(f"[hass] {dominio}.{servizio} {dati}")
     risposta = await asyncio.to_thread(h.chiama_servizio, dominio, servizio, dati, vuole_risposta)
     return await _esito_servizio(h, dominio, servizio, ids, risposta)

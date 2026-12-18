@@ -451,7 +451,9 @@ async def musica_riproduci(richiesta: str, echo: str = "", simili: bool = True) 
     "musica_controlla",
     title="Controlla musica",
     description=(
-        "Controlla la riproduzione musicale in corso. azione: 'pausa', 'riprendi', 'stop', 'successivo' (salta), "
+        "Controlla la riproduzione musicale. azione: 'stato' (brano in corso, Echo, volume e prossimi brani: "
+        "per 'che canzone è questa?'), 'accoda' (richiesta = brano da suonare subito dopo quello attuale, es. "
+        "'dopo metti Volare'; se non c'è musica lo avvia), 'pausa', 'riprendi', 'stop', 'successivo' (salta), "
         "'precedente', 'volume' (valore 0-100), 'alza_volume' / 'abbassa_volume' (valore = passo, default 10), "
         "'radio_on' / 'radio_off' (continua o no con brani simili), 'spegni_tra' (valore = minuti, 0 annulla: "
         "ferma la musica dopo quel tempo, es. 'spegni la musica tra mezz'ora')."
@@ -459,7 +461,7 @@ async def musica_riproduci(richiesta: str, echo: str = "", simili: bool = True) 
     group="music",
     annunci=[
         "Modifico la riproduzione…",
-        "Invio comando per la musica…",
+        "Controllo la musica…",
         "Agisco sulla riproduzione…",
         "Invio il comando…",
         "Eseguo il comando…",
@@ -467,6 +469,8 @@ async def musica_riproduci(richiesta: str, echo: str = "", simili: bool = True) 
 )
 async def musica_controlla(
     azione: Literal[
+        "stato",
+        "accoda",
         "pausa",
         "riprendi",
         "stop",
@@ -478,10 +482,17 @@ async def musica_controlla(
         "radio_on",
         "radio_off",
         "spegni_tra",
-    ],
+    ] = "stato",
     valore: int | None = None,
+    richiesta: str = "",
 ) -> str:
     L = LETTORE
+    if azione == "stato":
+        return await _stato()
+    if azione == "accoda":
+        if not richiesta.strip():
+            raise UserError("Indica il brano da mettere in coda (richiesta).")
+        return await L.accoda(richiesta.strip())
     if L.backend is None:
         raise UserError("Nessuna riproduzione avviata.")
     if azione == "pausa":
@@ -527,44 +538,7 @@ async def musica_controlla(
     return f"Volume: {attuale}% → {nuovo}%"
 
 
-@tool(
-    "musica_aggiungi_in_coda",
-    title="Aggiungi brano in coda",
-    description=(
-        "Aggiunge un brano da riprodurre subito dopo quello attuale (es. 'dopo metti Volare'). Se non c'è "
-        "musica in corso, lo avvia."
-    ),
-    group="music",
-    annunci=[
-        "Aggiungo alla coda…",
-        "Metto in fila…",
-        "Accodo il brano…",
-        "Metto in coda…",
-        "Aggiungo il brano…",
-    ],
-)
-async def musica_aggiungi_in_coda(richiesta: str) -> str:
-    return await LETTORE.accoda(richiesta)
-
-
-@tool(
-    "musica_stato",
-    title="Cosa sta suonando",
-    description=(
-        "Mostra il brano in riproduzione, Echo, stato, volume e i prossimi brani in coda. Usalo per "
-        "'che canzone è questa?'."
-    ),
-    group="music",
-    read_only=True,
-    annunci=[
-        "Controllo lo stato di riproduzione…",
-        "Verifico la riproduzione…",
-        "Verifico lo stato di riproduzione…",
-        "Guardo cosa sta suonando…",
-        "Controllo la riproduzione…",
-    ],
-)
-async def musica_stato() -> str:
+async def _stato() -> str:
     L = LETTORE
     if L.backend is None or L.corrente is None:
         return "Nessuna musica in riproduzione."

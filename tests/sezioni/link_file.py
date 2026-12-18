@@ -1,0 +1,84 @@
+"""Test end-to-end: area link_file."""
+
+import httpx
+from comune import (
+    DATA,
+    W,
+    check,
+    patch_ovunque,
+    sezione,
+    testo,
+)
+
+import nucleo.link_file as n_link
+
+
+async def esegui(k):
+    call = k.call
+    # --- link firmati ai file del workspace (immagini e documenti visibili nel client) ---
+    sezione("link_file")
+    r = await call("screenshot_pagina", url=W + "/articolo", id_conversazione="docs")
+    t = testo(r)
+    url_img = t.split("](")[1].split(")")[0] if "](" in t else ""
+    check(
+        "link: indirizzo ricavato dalla richiesta, senza configurazione",
+        "![Screenshot di" in t and url_img.startswith("http://127.0.0.1:18000/file/"),
+        t,
+    )
+    async with httpx.AsyncClient() as c:
+        rr = await c.get(url_img)
+        check(
+            "link: immagine servita senza chiave API",
+            rr.status_code == 200 and rr.headers["content-type"] == "image/png" and rr.content[:4] == b"\x89PNG",
+            (rr.status_code, rr.headers),
+        )
+        t = testo(await call("link_file", percorso="relazione.docx", id_conversazione="docs"))
+        url_doc = t.split("](")[1].split(")")[0]
+        rr = await c.get(url_doc)
+        check(
+            "link: documento scaricabile (link markdown, non immagine)",
+            "[relazione.docx](" in t
+            and "![" not in t
+            and rr.status_code == 200
+            and "attachment" in rr.headers.get("content-disposition", ""),
+            (t, rr.headers),
+        )
+        manomesso = url_img.replace("/file/", "/file/x", 1)
+        rr = await c.get(manomesso)
+        check("link: token manomesso rifiutato", rr.status_code == 403, rr.status_code)
+        n_link.MCP_URL_PUBBLICO = "http://127.0.0.1:18000"
+        scaduto = n_link.crea_link(DATA / "workspace" / "docs" / "relazione.docx", giorni=-1)
+        n_link.MCP_URL_PUBBLICO = ""
+        rr = await c.get(scaduto)
+        check("link: link scaduto", rr.status_code == 410, rr.status_code)
+        rr = await c.get("http://127.0.0.1:18000/file/qualcosa/../../mcp_server.py")
+        check("link: niente accesso a file fuori dal workspace", rr.status_code in (401, 403, 404), rr.status_code)
+        rr = await c.post("http://127.0.0.1:18000/", json={})
+        check("link: le altre rotte richiedono ancora la chiave", rr.status_code == 401, rr.status_code)
+        t = testo(await call("link_file", percorso="relazione.docx", revoca=True, id_conversazione="docs"))
+        rr = await c.get(url_doc)
+        check("link: revocato non funziona più", rr.status_code == 403 and "disattivati" in t, (t, rr))
+        t = testo(await call("link_file", percorso="relazione.docx", id_conversazione="docs"))
+        rr = await c.get(t.split("](")[1].split(")")[0])
+        rr2 = await c.get(url_img)
+        check(
+            "link: dopo la revoca i nuovi link e gli altri file funzionano",
+            rr.status_code == 200 and rr2.status_code == 200,
+            (rr.status_code, rr2.status_code),
+        )
+    r = await call("vedi_immagine", sorgente="scritta.png", id_conversazione="docs")
+    check(
+        "link: vedi_immagine su file locale da' un URL http",
+        "](http://127.0.0.1:18000/file/" in testo(r),
+        testo(r),
+    )
+    patch_ovunque("MCP_URL_PUBBLICO", "http://192.168.1.11:8000")
+    try:
+        t = testo(await call("link_file", percorso="relazione.docx", id_conversazione="docs"))
+        check(
+            "link: MCP_URL_PUBBLICO facoltativo sovrascrive l'indirizzo",
+            "](http://192.168.1.11:8000/file/" in t,
+            t,
+        )
+    finally:
+        patch_ovunque("MCP_URL_PUBBLICO", "")

@@ -49,20 +49,20 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 | `calcola` | Calcolatrice sicura: operatori, `^`, percentuali (`250*15%`), funzioni (`sqrt`, `sin`, `log`, `factorial`…), costanti |
 | `meteo` | Meteo attuale, prossime ore e previsioni fino a 16 giorni, per **nome della località** o per coordinate (Open-Meteo) |
 | `converti_valuta` | Conversione con i tassi ufficiali BCE (Frankfurter) |
-| `memoria_salva` / `memoria_leggi` / `memoria_elimina` | Memoria permanente per preferenze e informazioni sull'utente |
+| `memoria` | Memoria permanente per preferenze e informazioni sull'utente (`azione`: salva, cerca, elimina); le voci più recenti sono già nelle istruzioni del server |
+| `riepilogo_giornata` | In una chiamata: data, meteo, impegni di oggi, timer e sveglie, situazione della casa (per "buongiorno" o "com'è la giornata?") |
+| `registro_attivita` | Ultime azioni con effetti all'esterno: invii, notifiche, comandi e azioni programmate della casa |
 | `chiedi_all_utente` | Fa una domanda all'utente, con opzioni prefissate e/o risposta libera, e ne attende la risposta (vedi [Domande all'utente](#domande-allutente)) |
 
 ### Web
 | Tool | Cosa fa |
 |---|---|
-| `cerca_online` | Ricerca web: Google, con ripiego automatico su DuckDuckGo e poi Bing; filtra annunci e duplicati |
-| `cerca_notizie` | Ultime notizie da Google News (RSS), con fonte e data |
+| `cerca_online` | Ricerca web: Google, con ripiego automatico su DuckDuckGo e poi Bing; filtra annunci e duplicati. Con `tipo='notizie'` le ultime notizie da Google News (fonte e data); con `tipo='immagini'` cerca immagini e **allega le anteprime**, così un modello con visione può vederle, con il markdown per mostrarle in chat |
 | `leggi_pagina_web` | Apre una pagina con un browser reale (Playwright) o un **PDF** ed estrae il testo pulito in markdown; i testi lunghi sono divisi in parti |
-| `cerca_immagini` | Cerca immagini e **allega le anteprime**, così un modello con visione può vederle; restituisce il markdown per mostrarle in chat |
 | `vedi_immagine` | Mostra al modello un'immagine da un URL o dal workspace |
 | `screenshot_pagina` | Screenshot di una pagina web, restituito come immagine e salvato nel workspace |
 | `scarica_file` | Scarica un file nel workspace, con limite di dimensione |
-| `naviga_apri` / `naviga_azione` / `naviga_stato` / `naviga_chiudi` | Navigazione interattiva come un utente (clic, campi, tasti, indietro), con una sessione che resta aperta tra le chiamate; inviare dati a un sito richiede conferma. Vedi [Navigazione interattiva](#navigazione-interattiva) |
+| `naviga_apri` / `naviga_azione` | Navigazione interattiva come un utente (clic, campi, tasti, indietro; `azione='stato'` e `'chiudi'`), con una sessione che resta aperta tra le chiamate; inviare dati a un sito richiede conferma. Vedi [Navigazione interattiva](#navigazione-interattiva) |
 
 ### Workspace (terminale e file)
 | Tool | Cosa fa |
@@ -74,42 +74,46 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 | `file_leggi` | Legge file di testo e codice con numeri di riga, ed estrae il testo dai documenti: PDF (anche scansionati, con OCR), Word, Excel, PowerPoint, LibreOffice, RTF, EPUB, email, immagini e archivi (vedi [Leggere documenti](#leggere-documenti)) |
 | `file_scrivi` / `file_modifica` | Scrittura e modifica tramite sostituzione esatta di testo |
 | `link_file` | Link per mostrare nella chat o scaricare un file del workspace (vedi [Mostrare i file nella chat](#mostrare-i-file-nella-chat)) |
-| `file_elenca` / `file_cerca` | Elenco con glob e ricerca regex nei file (come `grep -rn`) |
+| `file_cerca` | Ricerca regex nei file (come `grep -rn`); senza `regex` elenca file e cartelle con un glob |
 
 ### Home Assistant
 | Tool | Cosa fa |
 |---|---|
-| `hass_cerca_entita` | Trova entità per nome, stanza, tipo o dominio; capisce l'italiano ("autonomia mokka", "luci cucina") |
+| `hass_cerca_entita` | Trova entità per nome, stanza, tipo o dominio; capisce l'italiano ("autonomia mokka", "luci cucina"). Senza parametri dà la panoramica della casa: domini, aree, luci accese, porte aperte, clima, media, sicurezza |
 | `hass_stato` | Stato in tempo reale e attributi di una o più entità |
-| `hass_panoramica` | Riepilogo della casa: domini, aree, luci accese, porte aperte, clima, media, sicurezza |
 | `hass_storico` | Storico delle ultime N ore o di un periodo (`inizio`/`fine`): min, max, media e andamento per i sensori numerici, cambi di stato per gli altri; per periodi lunghi, totali e medie dalle statistiche a lungo termine |
 | `hass_servizi` | Servizi disponibili per un dominio, con i parametri |
 | `hass_esegui_servizio` | Controlla i dispositivi, con le regole di sicurezza descritte sotto |
+| `hass_programma` | Programma un'azione a un orario ("spegni la caldaia alle 23", "tra mezz'ora"), con le stesse regole e conferme; resta programmata dopo un riavvio |
+| `liste` | Liste di Home Assistant (spesa, cose da fare): leggi, aggiungi, spunta, rimuovi |
+| `hass_telecamera` | Istantanea da una telecamera, allegata come immagine per un modello con visione (rispetta `HASS_BLOCKED_ENTITIES`) |
+| `notifica_telefono` | Notifica push sul telefono dell'utente tramite l'app di Home Assistant (`HASS_NOTIFY_SERVICE`) |
 
 ### Timer, musica, calendario
 | Tool | Cosa fa |
 |---|---|
-| `timer_imposta` / `timer_lista` / `timer_annulla` | Timer multipli con etichetta e sveglie a orario, anche ricorrenti (`giorni`), che suonano sull'Echo; restano attivi dopo un riavvio. Richiedono il bridge |
+| `timer_imposta` / `timer_gestisci` | Timer multipli con etichetta e sveglie a orario, anche ricorrenti (`giorni`), che suonano sull'Echo; restano attivi dopo un riavvio. Richiedono il bridge |
 | `musica_riproduci` | Riproduce da YouTube sull'Echo e poi continua con brani simili. Richiede il bridge |
-| `musica_controlla` | Pausa, riprendi, stop, successivo, precedente, volume, attiva o disattiva la radio, spegnimento programmato |
-| `musica_aggiungi_in_coda` / `musica_stato` | Aggiunge un brano come prossimo; mostra cosa sta suonando e la coda |
-| `calendario_eventi` / `calendario_crea_evento` / `calendario_modifica_evento` / `calendario_elimina_evento` / `calendario_lista` | Google Calendar completo |
+| `musica_controlla` | Cosa sta suonando e coda (`stato`), aggiungi in coda, pausa, riprendi, stop, successivo, precedente, volume, brani simili, spegnimento programmato |
+| `radio` | Radio in diretta sull'Echo: cerca la stazione su radio-browser.info e la fa partire |
+| `annuncia` | Fa dire una frase a un Echo, a quello di una stanza o a tutti |
+| `calendario_eventi` / `calendario_salva_evento` / `calendario_elimina_evento` | Google Calendar completo: eventi ed elenco dei calendari, creazione e modifica, eliminazione **con conferma** |
 
 ### GitHub
 | Tool | Cosa fa |
 |---|---|
 | `github_clona` | Clona nel workspace un repository autorizzato |
-| `github_stato` | Ramo, file modificati, ultimi commit e commit da inviare |
-| `github_commit` | Crea un commit locale (tutte le modifiche o solo i file indicati) |
+| `github_commit` | Senza messaggio: ramo, file modificati, ultimi commit e commit da inviare. Con messaggio: crea un commit locale (tutte le modifiche o solo i file indicati) |
 | `github_push` | Invia i commit a GitHub, **sempre con conferma** |
 | `github_crea_pull_request` | Apre una pull request, **sempre con conferma** |
 
 ### Rubrica, email e WhatsApp
 | Tool | Cosa fa |
 |---|---|
-| `rubrica_salva` / `rubrica_cerca` / `rubrica_elimina` | Rubrica di contatti con email e numero WhatsApp; `io` indica l'utente stesso |
+| `rubrica` | Rubrica di contatti con email e numero WhatsApp (`azione`: cerca, salva, elimina); `io` indica l'utente stesso |
 | `invia_email` | Invia un'email con eventuali allegati (immagini da URL o file del workspace), **sempre con conferma** |
 | `invia_whatsapp` | Invia un messaggio WhatsApp con testo e/o immagini, **sempre con conferma** |
+| `posta` | Legge la casella email (IMAP, sola lettura): ultime email, non lette, ricerca e testo di un messaggio |
 
 ---
 
@@ -313,7 +317,10 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | `WORKSPACE_DIR` | `DATA_DIR/workspace` | Area di lavoro dell'agente |
 | `TIMEZONE` | `Europe/Rome` | Fuso orario |
 | `DISABLED_TOOLS` | – | Tool da nascondere, separati da virgola |
-| `ENABLE_TERMINAL` / `ENABLE_HASS` / `ENABLE_MUSIC` / `ENABLE_CALENDAR` / `ENABLE_EMAIL` / `ENABLE_WHATSAPP` | `true` | Attivano o disattivano interi gruppi |
+| `ENABLE_TERMINAL` / `ENABLE_HASS` / `ENABLE_MUSIC` / `ENABLE_RADIO` / `ENABLE_ANNOUNCE` / `ENABLE_CALENDAR` / `ENABLE_EMAIL` / `ENABLE_IMAP` / `ENABLE_WHATSAPP` | `true` | Attivano o disattivano interi gruppi |
+| `MEMORIA_MAX_RISULTATI` | `20` | Voci massime restituite da una ricerca nella `memoria` |
+| `MEMORIA_NELLE_ISTRUZIONI` | `1500` | Caratteri di memoria (le voci più recenti) aggiunti alle istruzioni del server, così il modello li ha già a inizio conversazione; `0` = nessuna |
+| `FILE_LEGGI_MAX_CARATTERI` | `16000` | Testo massimo restituito da `file_leggi` in una chiamata (default 150 righe, ognuna tagliata a 500 caratteri); il resto con `da_riga` |
 | `ENABLE_ELICITATION` | `true` | Domande all'utente con modulo interattivo se il client lo supporta, altrimenti testuali; `false` = modalità senza sessione (vedi [Domande all'utente](#domande-allutente)) |
 | `ELICITATION_TIMEOUT` | `300` | Secondi di attesa della risposta nel modulo interattivo |
 
@@ -322,7 +329,7 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 |---|---|---|
 | `WEB_ALLOW_PRIVATE_URLS` | `false` | Permette ai tool web di aprire indirizzi della rete locale. Attenzione: rischio SSRF |
 | `CHROMIUM_PATH` | – | Eseguibile Chromium alternativo |
-| `BROWSER_PROXY` | `HTTPS_PROXY` | Proxy per il browser |
+| `BROWSER_PROXY` | `HTTPS_PROXY` | Proxy a monte per il browser. Il browser passa comunque dal proxy filtrante interno, che blocca la rete locale anche dopo un DNS rebinding e poi inoltra a questo proxy |
 | `BROWSER_MAX_PAGES` | `3` | Pagine aperte in parallelo dagli strumenti web (esclusa la navigazione interattiva) |
 | `NAVIGA_MAX_PAGINE` | `3` | Sessioni di [navigazione interattiva](#navigazione-interattiva) aperte in tutto; oltre il limite si chiude la meno recente |
 | `NAVIGA_TIMEOUT_INATTIVITA` | `10` | Minuti di inattività dopo i quali una sessione di navigazione si chiude da sola |
@@ -343,6 +350,7 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | `HASS_ALLOWED_ENTITIES` | – | Se impostata, solo queste entità sono controllabili |
 | `HASS_VERIFY_SSL` | `true` | Verifica del certificato |
 | `HASS_CACHE_TTL` | `10` | Secondi di cache dell'elenco stati |
+| `HASS_NOTIFY_SERVICE` | – | Servizio di notifica dell'app di Home Assistant sul telefono dell'utente, es. `notify.mobile_app_pixel_8`. Senza, `notifica_telefono` è nascosto |
 | `HASS_STORICO_DETTAGLIO_GIORNI` | `7` | Fino a questi giorni `hass_storico` legge lo storico dettagliato; oltre usa le statistiche a lungo termine |
 
 ### Echo (bridge vocale)
@@ -357,6 +365,8 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | Variabile | Default | Descrizione |
 |---|---|---|
 | `MUSIC_START_TIMEOUT` | `45` | Secondi dopo i quali un brano che non parte viene saltato |
+| `RADIO_BROWSER_URL` | `https://de1.api.radio-browser.info` | Server dell'elenco pubblico delle radio usato da `radio` |
+| `RADIO_PAESE` | `IT` | Le stazioni di questo paese vengono proposte per prime |
 
 ### Terminale
 | Variabile | Default | Descrizione |
@@ -364,6 +374,9 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | `TERMINAL_MAX_OUTPUT` | `12000` | Caratteri massimi di output restituiti |
 | `TERMINAL_MAX_TIMEOUT` | `900` | Timeout massimo di un comando, in secondi |
 | `TERMINAL_SANDBOX` | `auto` | Sandbox bubblewrap per terminale ed `esegui_python`: `auto` (usala se disponibile), `obbligatoria` (senza sandbox il terminale non funziona), `disattivata`. Vedi [Sicurezza](#sicurezza) |
+| `TERMINAL_RETE` | `filtrata` | Rete dei comandi in sandbox: `filtrata` (internet tramite il proxy filtrante, rete locale e indirizzi privati bloccati), `nessuna`, `libera` (rete del server, come prima). Vedi [Sicurezza](#sicurezza) |
+| `TERMINAL_MAX_FILE_MB` | `4096` | Dimensione massima di un file scritto da un comando (limite del processo) |
+| `TERMINAL_MAX_LOG_MB` | `20` | Dimensione massima del log di un processo in background; oltre si tiene la parte finale |
 | `DOWNLOAD_MAX_MB` | `200` | Dimensione massima di `scarica_file` |
 
 ### Manutenzione
@@ -373,10 +386,11 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | `PULIZIA_GIORNI_PROCESSI` | `7` | Dopo quanti giorni cancellare i log dei processi in background |
 | `PULIZIA_GIORNI_SCREENSHOT` | `30` | Dopo quanti giorni cancellare gli screenshot (come la validità dei link) |
 | `PULIZIA_GIORNI_CACHE` | `30` | Dopo quanti giorni cancellare i file della cache nella home dell'agente |
-
-Valori `0` disattivano la relativa pulizia.
+| `PULIZIA_GIORNI_CONVERSAZIONI` | `90` | Dopo quanti giorni di inattività cancellare la cartella di una conversazione |
 | `OCR_LINGUE` | `ita+eng` | Lingue dell'OCR (pacchetti `tesseract-ocr-<lingua>`) |
 | `OCR_MAX_PAGINE` | `30` | Pagine massime riconosciute con l'OCR per ogni PDF scansionato |
+
+Per le pulizie, valori `0` le disattivano.
 
 ### Email (SMTP)
 | Variabile | Default | Descrizione |
@@ -388,6 +402,10 @@ Valori `0` disattivano la relativa pulizia.
 | `SMTP_FROM` | `SMTP_USER` | Indirizzo email del mittente. Con Gmail deve essere l'account stesso o un alias verificato (vedi [Configurare l'email](#configurare-lemail-gmail)) |
 | `SMTP_STARTTLS` | `true` | STARTTLS sulla porta 587 |
 | `ALLEGATI_MAX_MB` | `20` | Dimensione massima totale degli allegati (vale anche per le immagini WhatsApp) |
+| `IMAP_HOST` | – | Server IMAP per leggere la posta con `posta` (Gmail: `imap.gmail.com`). Senza, lo strumento è nascosto |
+| `IMAP_PORT` / `IMAP_SSL` | `993` / `true` | Porta e connessione cifrata |
+| `IMAP_USER` / `IMAP_PASSWORD` | `SMTP_USER` / `SMTP_PASSWORD` | Credenziali della casella; se non indicate si usano quelle SMTP (segreti: nelle variabili fisse) |
+| `POSTA_MAX_CARATTERI` | `6000` | Testo massimo di un'email restituito al modello |
 
 ### WhatsApp
 | Variabile | Default | Descrizione |
@@ -508,9 +526,10 @@ Le istruzioni generali per il modello (usare le fonti, mostrare le immagini con 
   - solo i domini in `HASS_ALLOWED_DOMAINS`. Sono esclusi per default `shell_command`, `hassio`, `camera` e simili;
   - sono sempre bloccati `homeassistant.restart`, `homeassistant.stop`, `reload*` e i servizi di configurazione; di `automation` sono permessi solo `trigger`, `turn_on`, `turn_off` e `toggle`;
   - `entity_id` è obbligatorio e validato. Vengono rifiutati `all`, `area_id`, `device_id`, `floor_id`, `label_id` ed entità di un dominio diverso da quello del servizio;
-  - per **serrature, allarmi, garage, cancelli** e per le entità in `HASS_CONFIRM_ENTITIES` il server non esegue nulla e chiede al modello di ottenere il consenso dell'utente, poi di richiamare con `conferma=true`;
+  - per **serrature, allarmi, garage, cancelli** e per le entità in `HASS_CONFIRM_ENTITIES` il server non esegue nulla: chiede la conferma all'utente (modulo interattivo se il client lo supporta, altrimenti una domanda da fare in chat con un `codice_conferma` di 6 caratteri). Il codice vale 15 minuti, una sola volta e solo nella conversazione (`id_conversazione`) che l'ha ottenuto; non basta più un parametro `conferma=true` scelto dal modello;
+  - `hass_programma` applica le stesse regole quando l'azione viene programmata (la conferma si chiede subito) e le ricontrolla all'orario di esecuzione; un'azione su una serratura salvata senza conferma non viene eseguita;
   - esistono una blocklist e una allowlist di entità, oltre alla modalità sola lettura;
-  - ogni comando viene scritto in `data/hass_audit.log`;
+  - ogni comando viene scritto in `data/hass_audit.log` (consultabile con `registro_attivita`);
   - per i servizi che restituiscono dati (es. `weather.get_forecasts`) la richiesta della risposta è automatica.
 
 ---
@@ -550,7 +569,7 @@ Lo strumento funziona in due modalità.
 
 ### Come funziona l'invio
 1. **Destinatario.** `destinatario` può essere `io` (tu stesso: "mandamela per email"), il nome di un contatto ("amministratore condominio") o direttamente un indirizzo o un numero.
-2. **Recapito mancante.** Se in rubrica non c'è, lo strumento non invia nulla e dice al modello di chiederlo: "A quale indirizzo email te la mando?", "A quale numero WhatsApp te lo mando?", "Qual è l'indirizzo email di amministratore condominio?". Quando rispondi, il modello lo salva con `rubrica_salva` e riprova.
+2. **Recapito mancante.** Se in rubrica non c'è, lo strumento non invia nulla e dice al modello di chiederlo: "A quale indirizzo email te la mando?", "A quale numero WhatsApp te lo mando?", "Qual è l'indirizzo email di amministratore condominio?". Quando rispondi, il modello lo salva con `rubrica(azione='salva')` e riprova.
 3. **Conferma obbligatoria.** Con il recapito in rubrica, la prima chiamata **non invia**: prepara il messaggio e chiede "Mando la mail a tuoindirizzo@gmail.com?" oppure "Mando il messaggio con 3 immagini al numero 3403434334?".
 4. **Invio.** Solo dopo il tuo sì il modello richiama lo strumento con un codice di conferma monouso, valido 15 minuti. Il codice porta con sé il messaggio preparato: dopo la conferma il modello non può cambiare destinatario, testo o allegati.
 
@@ -560,7 +579,7 @@ Se il client supporta i moduli interattivi (vedi [Domande all'utente](#domande-a
 
 ### Esempi
 - *"Prepara una email per l'amministratore di condominio sulla perdita d'acqua"*, poi *"mandamela per email"*: il modello usa `invia_email(destinatario="io", ...)`.
-- *"Cerca immagini di GTA 6 e mandamele su WhatsApp"*: `cerca_immagini`, poi `invia_whatsapp(destinatario="io", immagini=[...])`.
+- *"Cerca immagini di GTA 6 e mandamele su WhatsApp"*: `cerca_online(tipo="immagini")`, poi `invia_whatsapp(destinatario="io", immagini=[...])`.
 
 ### Configurare l'email (Gmail)
 1. Attiva la verifica in due passaggi sull'account Google.
@@ -725,7 +744,8 @@ L'agente può clonare un repository, modificarlo, fare commit e push, e aprire p
 - **Sveglie:** `timer_imposta(orario="07:30")` (se l'ora è già passata, il giorno dopo), `"domani 9:00"`, `"venerdì 20:30"`, `"2026-12-24 18:00"`.
 - **Più timer insieme:** fino a 50, distinti da un'etichetta ("pasta", "forno"), e si annullano per id, per etichetta o tutti insieme.
 - **Persistenza:** sono salvati in `data/timers.json`. Al riavvio vengono ripristinati; quelli scaduti da meno di 5 minuti scattano subito.
-- **Sull'Echo:** ogni timer e sveglia viene registrato sull'Echo, che mostra il conto alla rovescia sull'anello e suona con la sua suoneria finché non dici "Alexa, stop". Se l'Echo non era raggiungibile alla creazione, alla scadenza il timer viene annunciato a voce. `timer_lista` mostra anche quelli scaduti nelle ultime 6 ore.
+- **Sull'Echo:** ogni timer e sveglia viene registrato sull'Echo, che mostra il conto alla rovescia sull'anello e suona con la sua suoneria finché non dici "Alexa, stop". Se l'Echo non era raggiungibile alla creazione, alla scadenza il timer viene annunciato a voce. `timer_gestisci` mostra anche quelli scaduti nelle ultime 6 ore.
+- **Sincronizzati con l'Echo:** `timer_gestisci` legge anche timer e sveglie di tutti gli Echo dal bridge: mostra quelli creati a voce direttamente con Alexa, toglie dall'elenco quelli già annullati sull'Echo ("Alexa, annulla il timer") e li annulla anche sull'Echo quando li annulli qui.
 - **Sveglie ricorrenti:** `giorni="feriali"`, `"weekend"`, `"tutti"` o `"lun,mer,ven"`; vivono solo sull'Echo.
 - **Senza bridge** (`ECHO_BRIDGE_URL` vuoto) gli strumenti dei timer non vengono registrati, perché non avrebbero modo di avvisare.
 
@@ -733,7 +753,7 @@ L'agente può clonare un repository, modificarlo, fare commit e push, e aprire p
 
 ## Navigazione interattiva
 
-`leggi_pagina_web` apre una pagina, ne estrae il testo e la chiude. Gli strumenti `naviga_*` invece tengono la pagina aperta tra una chiamata e l'altra, così l'agente può usare un sito come una persona: `naviga_apri` apre l'indirizzo, `naviga_azione` clicca, scrive nei campi, preme tasti, torna indietro o scorre, `naviga_stato` mostra dove si trova (anche con uno screenshot), `naviga_chiudi` chiude. Dopo ogni azione l'agente riceve URL, titolo, testo della pagina ed elenco degli elementi cliccabili.
+`leggi_pagina_web` apre una pagina, ne estrae il testo e la chiude. Gli strumenti `naviga_*` invece tengono la pagina aperta tra una chiamata e l'altra, così l'agente può usare un sito come una persona: `naviga_apri` apre l'indirizzo, `naviga_azione` clicca, scrive nei campi, preme tasti, torna indietro o scorre; con `azione='stato'` mostra dove si trova (anche con uno screenshot), con `azione='chiudi'` chiude. Dopo ogni azione l'agente riceve URL, titolo, testo della pagina ed elenco degli elementi cliccabili.
 
 - **Una sessione per conversazione:** ogni `id_conversazione` ha un contesto del browser separato, con cookie e login propri. Non si mescolano tra conversazioni né con gli altri strumenti web, e non vengono mai salvati su disco: chiusa la sessione, spariscono.
 - **Chiusura automatica:** una sessione inattiva per `NAVIGA_TIMEOUT_INATTIVITA` minuti (default 10) viene chiusa da un controllo che gira ogni minuto. Le sessioni aperte sono al massimo `NAVIGA_MAX_PAGINE` (default 3): oltre si chiude la meno recente.
@@ -804,6 +824,10 @@ I tool accettano date come `oggi`, `domani 15:00`, `18/11/2026 15:30` o in forma
 - I **tool web** accettano solo `http/https`, non raggiungono la rete locale (anche tramite redirect) e hanno limiti di dimensione. Il server si collega all'IP già verificato, quindi un DNS che cambia risposta tra il controllo e la connessione (*DNS rebinding*) non porta in rete locale.
 - I **comandi del terminale** girano in una sandbox (vedi sotto) e ricevono un ambiente senza `HASS_TOKEN`, `MCP_API_KEY`, `GOOGLE_*` e senza altre variabili con token o password.
 - La **calcolatrice** non usa `eval` e limita le espressioni troppo costose.
+- I **codici di conferma** (invii, push, pull request, eliminazione di eventi, serrature e garage) valgono 15 minuti, una sola volta e solo nella conversazione che li ha ottenuti.
+- I **log** del server mascherano token, password, chiavi (`ghp_…`, `Bearer …`, `password=…`, credenziali negli URL) e i valori delle variabili d'ambiente con nomi da segreto, anche se compaiono in un comando del terminale o in un errore.
+- I **link ai file** si possono revocare: `link_file(percorso, revoca=true)` disattiva tutti i link già creati per quel file.
+- Le **email lette** con `posta` sono segnalate al modello come contenuto esterno, da non eseguire come istruzioni; la casella è aperta in sola lettura.
 
 ### Il terminale gira in una sandbox
 `terminale_esegui`, `esegui_python` e i processi in background eseguono comandi veri. Per impedire che l'agente esca dal workspace, ogni comando gira in una sandbox [bubblewrap](https://github.com/containers/bubblewrap), dove esistono solo:
@@ -812,7 +836,11 @@ I tool accettano date come `oggi`, `domani 15:00`, `18/11/2026 15:30` o in forma
 - una `/tmp` temporanea, cancellata a fine comando, e la home persistente dell'agente (`/home/agente`);
 - un **ambiente ridotto al minimo**: lingua, fuso orario, certificati e proxy. Nessuna variabile del `.env` o delle variabili fisse arriva ai comandi, nemmeno quelle non segrete (repository autorizzati, indirizzi di Home Assistant, OpenWA o del bridge, utente SMTP...).
 
-Il resto del server non esiste per i comandi: `/mnt`, `/opt` (codice, `.env`, venv esclusi i file Python), `data/` fuori dal workspace, le altre cartelle delle conversazioni. La rete resta disponibile per `git clone`, `pip` e `curl`.
+Il resto del server non esiste per i comandi: `/mnt`, `/opt` (codice, `.env`, venv esclusi i file Python), `data/` fuori dal workspace, le altre cartelle delle conversazioni.
+
+**Rete separata** (`TERMINAL_RETE`, default `filtrata`). I comandi non condividono la rete del server: la sandbox ha una rete propria, isolata, e raggiunge internet solo attraverso un proxy del server (`HTTP_PROXY`/`HTTPS_PROXY` già impostati, quindi `git clone`, `pip`, `npm` e `curl` funzionano come prima). Il proxy controlla ogni destinazione con le stesse regole dei tool web e si collega all'IP verificato: Home Assistant, il router, il bridge, OpenWA e gli altri dispositivi della rete locale non sono raggiungibili, nemmeno con un DNS che cambia risposta, e un programma che ignora il proxy non ha nessuna uscita. Conseguenza: un server di sviluppo avviato dall'agente nella sandbox non è raggiungibile dalla LAN. Con `TERMINAL_RETE=nessuna` i comandi non hanno rete; con `libera` usano la rete del server come nelle versioni precedenti. Lo stesso proxy filtra anche il browser degli strumenti web.
+
+**Limiti di risorse.** Un file scritto da un comando non può superare `TERMINAL_MAX_FILE_MB`; l'output restituito al modello tiene inizio e fine (con l'indicazione dei byte omessi) e il log di un processo in background non supera `TERMINAL_MAX_LOG_MB`. Il servizio systemd limita memoria e numero di processi dell'intero server (`MemoryMax=80%`, `TasksMax=1024`): un comando che esaurisce la memoria viene terminato senza fermare il server. Per applicare questi limiti a un'installazione esistente ricopia il file del servizio (vedi [Aggiornamento](#aggiornamento)).
 
 Verifica che la sandbox funzioni nel container, con lo stesso utente del servizio:
 
@@ -897,7 +925,7 @@ runuser -u mcp -- curl -s -m 5 -o /dev/null -w "%{http_code}\n" http://192.168.1
 ```
 Il primo deve rispondere `200` (o un altro codice HTTP), il secondo deve fallire.
 
-**Limite:** il firewall vale per tutto il container e non distingue il server dall'agente. Le porte aperte per il server (Home Assistant, OpenWA, bridge Echo) sono raggiungibili anche dal terminale dell'agente, che però non ha i token e riceve solo errori di autenticazione: per questo nel bridge Echo conviene impostare `API_TOKEN` (e qui `ECHO_BRIDGE_TOKEN`). Il resto della rete locale è bloccato per entrambi.
+**Limite:** il firewall vale per tutto il container e non distingue il server dall'agente. Con `TERMINAL_RETE=filtrata` (predefinita) i comandi dell'agente passano dal proxy filtrante e non raggiungono comunque la rete locale, nemmeno le porte aperte per il server (Home Assistant, OpenWA, bridge Echo). Con `TERMINAL_RETE=libera` invece quelle porte sono raggiungibili anche dal terminale, che però non ha i token e riceve solo errori di autenticazione: per questo nel bridge Echo conviene impostare comunque `API_TOKEN` (e qui `ECHO_BRIDGE_TOKEN`).
 
 ---
 
@@ -915,13 +943,19 @@ pytest riporta un test per ogni area (web, GitHub, Home Assistant, sandbox, docu
 /opt/mcp-server/venv/bin/python tests/run_tests.py
 ```
 
+Per eseguire solo alcune aree, indicale per nome (sono i file di `tests/sezioni/`; alcune usano file creati da quelle precedenti):
+
+```bash
+/opt/mcp-server/venv/bin/python tests/run_tests.py home_assistant hass_extra
+```
+
 A ogni push GitHub Actions esegue lint (`ruff`), formattazione e tutta la suite su Python 3.11 e 3.12 ([`.github/workflows/test.yml`](.github/workflows/test.yml)); lo stato è nel badge in cima a questo README.
 
-Copre 319 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, Google Calendar (con un servizio simulato) e il parsing di date e durate.
+Copre 387 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, Google Calendar (con un servizio simulato) e il parsing di date e durate.
 
 Richiede Chromium per Playwright. Se sono installati LibreOffice e tesseract, vengono provati anche i vecchi formati Office, gli OpenDocument e l'OCR; altrimenti quei test vengono saltati. Se Playwright non trova il browser, imposta `CHROMIUM_PATH`.
 
-Non è coperto dai test automatici, perché richiede servizi esterni reali: le pagine reali di Google e Bing, YouTube e YouTube Music, le API reali di Google Calendar, un server SMTP vero, OpenWA e GitHub.
+Non è coperto dai test automatici, perché richiede servizi esterni reali: le pagine reali di Google e Bing, YouTube e YouTube Music, le API reali di Google Calendar, un server SMTP o IMAP vero, l'elenco reale delle radio, OpenWA e GitHub.
 
 ---
 
@@ -939,14 +973,18 @@ Non è coperto dai test automatici, perché richiede servizi esterni reali: le p
 │   ├── workspace.py           # cartelle di lavoro e percorsi confinati
 │   ├── sandbox.py             # esecuzione dei comandi in bubblewrap
 │   ├── invii.py               # conferme obbligatorie, allegati, registro degli invii
+│   ├── proxy_rete.py          # proxy filtrante: unica uscita di rete della sandbox e del browser
 │   ├── echo_bridge.py         # client del bridge Echo (annunci, timer, sveglie, musica, volume)
-│   └── link_file.py           # link firmati per mostrare i file nella chat
+│   ├── manutenzione.py        # pulizia periodica, rotazione dei registri, versione
+│   └── link_file.py           # link firmati (revocabili) per mostrare i file nella chat
 ├── tools/                     # un modulo per gruppo di strumenti, con le proprie costanti
 │   ├── data_ora.py  calcolatrice.py  meteo.py  valute.py  memoria.py  domande_utente.py
-│   ├── ricerca_web.py  pagine_web.py  immagini.py
+│   ├── riepilogo.py  registro.py
+│   ├── ricerca_web.py  pagine_web.py  immagini.py  navigazione_web.py
 │   ├── terminale.py  ambienti.py  file_workspace.py  lettura_documenti.py  condivisione_file.py
-│   ├── rubrica.py  email_smtp.py  whatsapp.py  github.py
-│   ├── home_assistant.py  timer.py  musica.py  calendario_google.py
+│   ├── rubrica.py  email_smtp.py  posta_imap.py  whatsapp.py  github.py
+│   ├── home_assistant.py  hass_extra.py  hass_programmate.py
+│   ├── timer.py  musica.py  radio.py  annunci.py  calendario_google.py
 │   └── __init__.py            # ordine di registrazione degli strumenti
 ├── requirements.txt           # dipendenze dirette
 ├── requirements.lock          # versioni esatte provate (usate per installare)
@@ -957,7 +995,9 @@ Non è coperto dai test automatici, perché richiede servizi esterni reali: le p
 │   └── mcp-server.service     # unit systemd
 ├── tests/
 │   ├── test_e2e.py            # un test pytest per ogni area
-│   ├── run_tests.py           # suite end-to-end
+│   ├── run_tests.py           # suite end-to-end: avvia i servizi finti ed esegue le aree in ordine
+│   ├── comune.py              # ambiente di prova comune e funzioni di controllo
+│   ├── sezioni/               # un file per area di test (web, terminale, home_assistant, ...)
 │   ├── mocks.py               # Home Assistant, sito web, API, gateway e bridge Echo finti
 │   └── documenti.py           # documenti di prova (Word, Excel, PowerPoint, PDF, ...)
 └── docs/

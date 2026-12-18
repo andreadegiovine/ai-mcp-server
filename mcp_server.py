@@ -47,11 +47,13 @@ from nucleo.configurazione import (
     suggerimento_permessi,
 )
 from nucleo.link_file import PREFISSO_ROTTA
+from nucleo.proxy_rete import PROXY
 from nucleo.server import FUNZIONALITA, REGISTERED_TOOLS, mcp
 from nucleo.utilita import now
 
 # Importare il pacchetto tools registra tutti gli strumenti (vedi tools/__init__.py)
 from tools.calendario_google import GOOGLE_SCOPES, GOOGLE_TOKEN_FILE
+from tools.hass_programmate import PROGRAMMATE
 from tools.home_assistant import HASS_TOKEN
 from tools.musica import LETTORE
 from tools.navigazione_web import chiudi_tutte as chiudi_navigazione
@@ -118,12 +120,17 @@ async def avvio() -> None:
     if problemi:
         logger.error(f"Permessi insufficienti su: {', '.join(problemi[:5])}. {suggerimento_permessi()}")
     TIMER.avvia()
+    if FUNZIONALITA.get("hass"):
+        PROGRAMMATE.avvia()
     if FUNZIONALITA.get("music"):
         LETTORE.avvia_monitor()
     if FUNZIONALITA["terminal"]:
         disponibile, motivo = await asyncio.to_thread(sandbox.sandbox_disponibile)
         if disponibile:
-            logger.info("Terminale in sandbox (bubblewrap): i comandi vedono solo la cartella di lavoro.")
+            logger.info(
+                "Terminale in sandbox (bubblewrap): i comandi vedono solo la cartella di lavoro; "
+                f"rete: {sandbox.TERMINAL_RETE}."
+            )
         elif sandbox.TERMINAL_SANDBOX in ("obbligatoria", "required", "si", "sì"):
             logger.error(f"Sandbox del terminale non disponibile ({motivo}): terminale ed esegui_python disattivati.")
         else:
@@ -140,6 +147,7 @@ async def arresto() -> None:
     for attivita in _attivita:
         attivita.cancel()
     TIMER.ferma()
+    PROGRAMMATE.ferma()
     PROCESSI.termina_tutti()
     with contextlib.suppress(Exception):
         await LETTORE.chiudi()
@@ -147,6 +155,8 @@ async def arresto() -> None:
         await chiudi_navigazione()
     with contextlib.suppress(Exception):
         await BROWSER.chiudi()
+    with contextlib.suppress(Exception):
+        await PROXY.chiudi()
 
 
 def crea_app():

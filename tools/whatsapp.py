@@ -79,9 +79,11 @@ def _invia_whatsapp_sync(dati: dict) -> None:
     title="Invia messaggio WhatsApp",
     description=(
         "Invia un messaggio WhatsApp con testo e/o immagini (es. 'cerca immagini di X e mandamele su WhatsApp': "
-        "passa gli URL trovati con cerca_immagini in 'immagini'). destinatario: 'io' per l'utente stesso, il nome "
+        "passa gli URL trovati con cerca_online(tipo='immagini') in 'immagini'). destinatario: 'io' per l'utente "
+        "stesso, il nome "
         "di un contatto della rubrica oppure un numero. Se il numero non è in rubrica lo strumento ti dice cosa "
-        "chiedere all'utente e di salvarlo con rubrica_salva. L'invio richiede SEMPRE la conferma dell'utente: "
+        "chiedere all'utente e di salvarlo con rubrica (azione='salva'). L'invio richiede SEMPRE la "
+        "conferma dell'utente: "
         "la prima chiamata prepara il messaggio e ti restituisce la domanda di conferma; solo dopo il sì "
         "dell'utente richiami lo strumento con il codice_conferma ricevuto. Le immagini possono essere anche file "
         "del workspace (con id_conversazione, relativi alla cartella della conversazione)."
@@ -105,7 +107,7 @@ async def invia_whatsapp(
     ctx: Context | None = None,
 ) -> str:
     if codice_conferma.strip():
-        dati = prendi_attesa(codice_conferma, "whatsapp")
+        dati = prendi_attesa(codice_conferma, "whatsapp", id_conversazione)
     else:
         lista = await asyncio.to_thread(controlla_allegati, lista_testi(immagini), id_conversazione)
         if not testo.strip() and not lista:
@@ -122,7 +124,7 @@ async def invia_whatsapp(
         anteprima = f"A: {numero}\nTesto: {tronca(dati['testo'], 800) or '(nessuno)'}" + (
             f"\nImmagini: {len(lista)}" if lista else ""
         )
-        attesa = await chiedi_conferma(ctx, "whatsapp", dati, frase, anteprima, "invia_whatsapp")
+        attesa = await chiedi_conferma(ctx, "whatsapp", dati, frase, anteprima, "invia_whatsapp", id_conversazione)
         if attesa is not None:
             return attesa
     await asyncio.to_thread(_invia_whatsapp_sync, dati)

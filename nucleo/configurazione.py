@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from datetime import timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -89,6 +90,64 @@ class _FiltroChiusuraSessione(logging.Filter):
 
 
 logging.getLogger("mcp.server.streamable_http").addFilter(_FiltroChiusuraSessione())
+
+
+# ----------------------------------------------------------------------------- segreti nei log
+_SCHEMI_SEGRETI = [
+    # token con prefisso noto (GitHub, OpenAI/Anthropic, Slack, Google) e JWT
+    (re.compile(r"\b(gh[pousr]_|github_pat_|sk-|xox[abpr]-|AIza)[A-Za-z0-9_\-]{10,}"), r"\1***"),
+    (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), "***jwt***"),
+    # intestazioni di autenticazione
+    (re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=\-]{12,}"), r"\1 ***"),
+    # chiave=valore / chiave: valore con nomi tipici
+    (
+        re.compile(
+            r"(?i)\b([\w\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|apikey|access[_\-]?key)[\w\-]*"
+            r"[\"']?\s*[=:]\s*[\"']?)([^\s\"'&,;]{4,})"
+        ),
+        r"\1***",
+    ),
+    # curl -u utente:password
+    (re.compile(r"((?:\s-u|--user)\s+[^\s:]+):\S+"), r"\1:***"),
+    # credenziali negli URL (https://utente:password@host)
+    (re.compile(r"(\b[a-z][a-z0-9+.\-]*://[^/\s:@]+):[^/\s@]+@"), r"\1:***@"),
+]
+_NOMI_SEGRETI = re.compile(r"(?i)(token|secret|password|passwd|api_?key|segreto|chiave)")
+
+
+def _segreti_ambiente() -> list[str]:
+    """Valori delle variabili d'ambiente che sembrano segreti (es. HASS_TOKEN), da non scrivere mai nei log."""
+    return sorted({v for k, v in os.environ.items() if _NOMI_SEGRETI.search(k) and len(v) >= 8}, key=len, reverse=True)
+
+
+def maschera_segreti(testo: str) -> str:
+    """Sostituisce con *** token, password e chiavi riconoscibili in un testo destinato ai log."""
+    for valore in _segreti_ambiente():
+        if valore in testo:
+            testo = testo.replace(valore, "***")
+    for schema, sostituto in _SCHEMI_SEGRETI:
+        testo = schema.sub(sostituto, testo)
+    return testo
+
+
+class _FiltroSegreti(logging.Filter):
+    """Maschera i segreti in ogni riga di log (comandi del terminale, URL, errori con traceback)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            messaggio = record.getMessage()
+            mascherato = maschera_segreti(messaggio)
+            if mascherato != messaggio:
+                record.msg, record.args = mascherato, ()
+            if record.exc_info and not record.exc_text:
+                record.exc_text = maschera_segreti(logging.Formatter().formatException(record.exc_info))
+        except Exception:
+            pass
+        return True
+
+
+for _h in logging.getLogger().handlers:
+    _h.addFilter(_FiltroSegreti())
 
 
 def suggerimento_permessi() -> str:

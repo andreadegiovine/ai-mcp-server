@@ -83,24 +83,8 @@ def _scarica_anteprima(info: dict) -> ImageContent | None:
     return None
 
 
-@tool(
-    "cerca_immagini",
-    title="Cerca immagini",
-    description=(
-        "Cerca immagini sul web e restituisce titolo, URL dell'immagine e pagina di origine; se "
-        "mostra_anteprime=true allega anche le anteprime così puoi VEDERLE e scegliere le migliori. "
-        "Per mostrare un'immagine all'utente nella chat scrivi nella risposta: ![descrizione](URL_immagine)."
-    ),
-    read_only=True,
-    annunci=[
-        "Cerco le immagini…",
-        "Cerco immagini sul web…",
-        "Trovo le immagini giuste…",
-        "Cerco le foto…",
-        "Scorro i risultati delle immagini…",
-    ],
-)
 async def cerca_immagini(query: str, numero: int = 4, mostra_anteprime: bool = True) -> list:
+    """Ricerca di immagini (usata da cerca_online con tipo='immagini')."""
     n = max(1, min(int(numero or 4), 10))
     risultati: list[dict] = []
     errori = []

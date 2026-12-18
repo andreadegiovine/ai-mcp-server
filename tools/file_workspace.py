@@ -4,11 +4,13 @@ import asyncio
 import contextlib
 import re
 
-from nucleo.configurazione import WORKSPACE_DIR
+from nucleo.configurazione import WORKSPACE_DIR, env_int
 from nucleo.server import UserError, tool
-from nucleo.utilita import tronca
 from nucleo.workspace import IdConversazione, cartella_lavoro, percorso_workspace, relativo
 from tools.lettura_documenti import NOMI_TIPI, estrai_testo_documento, tipo_documento
+
+# Lunghezza massima del testo restituito da file_leggi in una volta (i modelli locali hanno un contesto piccolo)
+FILE_LEGGI_MAX_CARATTERI = env_int("FILE_LEGGI_MAX_CARATTERI", 16000)
 
 
 @tool(
@@ -32,21 +34,26 @@ from tools.lettura_documenti import NOMI_TIPI, estrai_testo_documento, tipo_docu
     ],
 )
 async def file_leggi(
-    percorso: str, da_riga: int = 1, num_righe: int = 400, id_conversazione: IdConversazione = None
+    percorso: str, da_riga: int = 1, num_righe: int = 150, id_conversazione: IdConversazione = None
 ) -> str:
     p = percorso_workspace(percorso, cartella_lavoro(id_conversazione))
     intestazione, righe = await asyncio.to_thread(_righe_file, p, percorso)
     if righe is None:
         return intestazione
     inizio = max(1, int(da_riga or 1))
-    num = max(1, min(int(num_righe or 400), 2000))
-    sel = righe[inizio - 1 : inizio - 1 + num]
-    corpo = "\n".join(f"{i:>5}  {r[:1000]}" for i, r in enumerate(sel, inizio))
+    num = max(1, min(int(num_righe or 150), 1000))
+    sel, lunghezza = [], 0
+    for r in righe[inizio - 1 : inizio - 1 + num]:
+        lunghezza += min(len(r), 500) + 8
+        if sel and lunghezza > FILE_LEGGI_MAX_CARATTERI:
+            break  # risposta già lunga: il resto con da_riga
+        sel.append(r)
+    corpo = "\n".join(f"{i:>5}  {r[:500]}" + (" […]" if len(r) > 500 else "") for i, r in enumerate(sel, inizio))
     fine = inizio + len(sel) - 1
     nota = f"\n[righe {inizio}-{fine} di {len(righe)}]" + (
         f" — continua con da_riga={fine + 1}" if fine < len(righe) else ""
     )
-    return intestazione + tronca(corpo, 60000) + nota
+    return intestazione + corpo + nota
 
 
 def _righe_file(p, percorso: str) -> tuple[str, list[str] | None]:
@@ -161,24 +168,7 @@ async def file_modifica(
     return f"Modificato {relativo(p, base)}: {quante} sostituzione/i (prima alla riga {riga})."
 
 
-@tool(
-    "file_elenca",
-    title="Elenca file",
-    description=(
-        "Elenca file e cartelle del workspace. 'pattern' è un glob (es. '*.py', '**/*.md' per ricorsivo). "
-        "Lavora nella cartella della conversazione (id_conversazione)."
-    ),
-    group="terminal",
-    read_only=True,
-    annunci=[
-        "Do un'occhiata alle cartelle…",
-        "Elenco i file…",
-        "Vedo cosa contiene…",
-        "Controllo il contenuto della cartella…",
-        "Esploro i file…",
-    ],
-)
-async def file_elenca(percorso: str = ".", pattern: str = "*", id_conversazione: IdConversazione = None) -> str:
+async def _elenca_file(percorso: str, pattern: str, id_conversazione: str | None) -> str:
     radice = cartella_lavoro(id_conversazione)
     base = percorso_workspace(percorso, radice)
 
@@ -209,26 +199,30 @@ async def file_elenca(percorso: str = ".", pattern: str = "*", id_conversazione:
     "file_cerca",
     title="Cerca nei file",
     description=(
-        "Cerca un'espressione regolare nel contenuto dei file del workspace (come grep -rn). 'filtro_file' è un "
-        "glob (es. '*.py'). Lavora nella cartella della conversazione (id_conversazione)."
+        "Cerca un'espressione regolare nel contenuto dei file del workspace (come grep -rn), in tutte le "
+        "sottocartelle di 'percorso'; 'filtro_file' è un glob (es. '*.py'). Senza 'regex' elenca invece file e "
+        "cartelle di 'percorso' con la dimensione: 'filtro_file' es. '*.py', o '**/*.md' per le sottocartelle. "
+        "Lavora nella cartella della conversazione (id_conversazione)."
     ),
     group="terminal",
     read_only=True,
     annunci=[
         "Cerco nei file…",
-        "Cerco nel workspace…",
+        "Do un'occhiata alle cartelle…",
         "Setaccio i file…",
         "Cerco nelle cartelle…",
         "Scorro i file alla ricerca…",
     ],
 )
 async def file_cerca(
-    regex: str,
+    regex: str = "",
     percorso: str = ".",
     filtro_file: str = "*",
     ignora_maiuscole: bool = False,
     id_conversazione: IdConversazione = None,
 ) -> str:
+    if not regex:
+        return await _elenca_file(percorso, filtro_file, id_conversazione)
     radice = cartella_lavoro(id_conversazione)
     base = percorso_workspace(percorso, radice)
     try:

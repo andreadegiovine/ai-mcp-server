@@ -67,6 +67,7 @@ STATES = {
         ),
         _st("media_player.cucina", "idle", friendly_name="Speaker Cucina", volume_level=0.4),
         _st("weather.casa", "sunny", friendly_name="Meteo casa", temperature=18),
+        _st("todo.lista_della_spesa", "2", friendly_name="Lista della spesa"),
     ]
 }
 AREAS = {
@@ -97,6 +98,20 @@ SERVICES = [
     {"domain": "persistent_notification", "services": {"create": {}}},
     {"domain": "notify", "services": {"mobile_app_test": {}}},
     {"domain": "shell_command", "services": {"rm_rf": {}}},
+    {
+        "domain": "todo",
+        "services": {
+            "get_items": {"response": {"optional": False}},
+            "add_item": {},
+            "update_item": {},
+            "remove_item": {},
+        },
+    },
+]
+# voci della lista della spesa (servizi todo.*)
+TODO = [
+    {"uid": "u1", "summary": "Latte", "status": "needs_action"},
+    {"uid": "u2", "summary": "Pane integrale", "status": "needs_action"},
 ]
 MEDIA = {"fine": 0}
 
@@ -178,6 +193,20 @@ async def call(req):
         elif s == "volume_set":
             st["attributes"]["volume_level"] = data["volume_level"]
         changed.append(st)
+    if d == "todo":
+        if s == "add_item":
+            TODO.append({"uid": f"u{len(TODO) + 1}", "summary": data["item"], "status": "needs_action"})
+        elif s == "update_item":
+            for v in TODO:
+                if data["item"] in (v["uid"], v["summary"]):
+                    v["status"] = data.get("status", v["status"])
+        elif s == "remove_item":
+            TODO[:] = [v for v in TODO if data["item"] not in (v["uid"], v["summary"])]
+        elif s == "get_items":
+            voci = [v for v in TODO if not data.get("status") or v["status"] in data["status"]]
+            return JSONResponse({"changed_states": [], "service_response": {data["entity_id"]: {"items": voci}}})
+        STATES["todo.lista_della_spesa"]["state"] = str(sum(v["status"] == "needs_action" for v in TODO))
+        return JSONResponse([])
     if "return_response" in req.query_params:
         return JSONResponse(
             {"changed_states": changed, "service_response": {"weather.casa": {"forecast": [{"t": 20}]}}}
@@ -185,6 +214,14 @@ async def call(req):
     if s == "get_forecasts":
         return PlainTextResponse("400: Service call requires responses but caller did not ask for responses", 400)
     return JSONResponse(changed)
+
+
+async def camera_proxy(req):
+    if not _auth(req):
+        return PlainTextResponse("401", 401)
+    if req.path_params["eid"] not in STATES:
+        return PlainTextResponse("404", 404)
+    return Response(_png((20, 120, 40)), media_type="image/png")
 
 
 HISTORY_RICHIESTE = []  # query string delle richieste allo storico dettagliato
@@ -287,6 +324,7 @@ hass_app = Starlette(
         Route("/api/services", services),
         Route("/api/services/{d}/{s}", call, methods=["POST"]),
         Route("/api/history/period/{ts:path}", history),
+        Route("/api/camera_proxy/{eid}", camera_proxy),
         WebSocketRoute("/api/websocket", hass_websocket),
     ]
 )
@@ -546,8 +584,30 @@ async def nav_chi(req):
     )
 
 
+async def stazioni_radio(req):
+    nome = req.query_params.get("name", "").lower()
+    tutte = [
+        {"name": "Radio Prova", "url_resolved": "http://192.168.1.50/flusso", "countrycode": "IT", "country": "Italy"},
+        {
+            "name": "Radio Prova",
+            "url_resolved": "http://127.0.0.1:18080/flusso-doppione",
+            "countrycode": "IT",
+            "country": "Italy",
+        },
+        {
+            "name": "Radio Prova Jazz",
+            "url_resolved": "http://127.0.0.1:18080/flusso-jazz",
+            "countrycode": "US",
+            "country": "USA",
+            "tags": "jazz",
+        },
+    ]
+    return JSONResponse([s for s in tutte if nome in s["name"].lower()])
+
+
 web_app = Starlette(
     routes=[
+        Route("/json/stations/search", stazioni_radio),
         Route("/nav/cerca", nav_cerca),
         Route("/nav/cookie", nav_cookie),
         Route("/nav/chi", nav_chi),
@@ -661,9 +721,12 @@ def _bridge_mcp():
         if b is None:
             return errore("unauthorized", 401)
         BRIDGE["calls"].append(("timers", b))
-        if b.get("echo") not in (None, "", ECHO_NOME, "Echo Camera"):
+        if b.get("echo") not in (None, "", ECHO_NOME, "Echo Camera", "all"):
             return errore(f"Echo sconosciuto: {b['echo']}")
-        azione = b.get("action", "start")
+        azione = b.get("action", "start" if req.method == "POST" else "list")
+        BRIDGE["timers"] = [t for t in BRIDGE["timers"] if t.get("_fine", 1e12) > time.time()]  # scaduti: spariscono
+        if azione == "list" and b.get("echo") == "all":
+            return JSONResponse({"all": True, "results": [{"echo": ECHO_NOME, "timers": BRIDGE["timers"]}]})
         if azione == "start":
             if not b.get("seconds"):
                 return errore("manca seconds")
@@ -673,6 +736,7 @@ def _bridge_mcp():
                 "total_seconds": int(b["seconds"]),
                 "seconds_left": int(b["seconds"]),
                 "active": True,
+                "_fine": time.time() + int(b["seconds"]),
             }
             BRIDGE["timers"].append(t)
             return risposta({"timers": [t]})
@@ -689,6 +753,8 @@ def _bridge_mcp():
             return errore("unauthorized", 401)
         BRIDGE["calls"].append(("alarms", b))
         azione = b.get("action", "set" if req.method == "POST" else "list")
+        if azione == "list" and b.get("echo") == "all":
+            return JSONResponse({"all": True, "results": [{"echo": ECHO_NOME, "alarms": BRIDGE["alarms"]}]})
         if azione == "set":
             if not b.get("time"):
                 return errore("manca time")

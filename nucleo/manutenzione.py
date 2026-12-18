@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -13,6 +14,8 @@ REGISTRI_COPIE = env_int("REGISTRI_COPIE", 3)
 PULIZIA_GIORNI_PROCESSI = env_int("PULIZIA_GIORNI_PROCESSI", 7)
 PULIZIA_GIORNI_SCREENSHOT = env_int("PULIZIA_GIORNI_SCREENSHOT", 30)
 PULIZIA_GIORNI_CACHE = env_int("PULIZIA_GIORNI_CACHE", 30)
+# Cartelle delle conversazioni senza modifiche da questi giorni: cancellate per intero (0 = mai)
+PULIZIA_GIORNI_CONVERSAZIONI = env_int("PULIZIA_GIORNI_CONVERSAZIONI", 90)
 PULIZIA_INTERVALLO_ORE = 24
 
 
@@ -46,6 +49,35 @@ def _rimuovi_vecchi(cartella: Path, giorni: int, schema: str = "*") -> tuple[int
     return rimossi, liberati
 
 
+def _ultima_modifica(cartella: Path) -> float:
+    """Data dell'ultima modifica di qualunque elemento della cartella (senza seguire i symlink)."""
+    ultima = cartella.lstat().st_mtime
+    for radice, cartelle, files in os.walk(cartella):
+        for nome in cartelle + files:
+            with contextlib.suppress(OSError):
+                ultima = max(ultima, os.lstat(os.path.join(radice, nome)).st_mtime)
+    return ultima
+
+
+def _pulisci_conversazioni() -> tuple[int, int]:
+    """Cancella le cartelle delle conversazioni inattive da PULIZIA_GIORNI_CONVERSAZIONI giorni."""
+    if PULIZIA_GIORNI_CONVERSAZIONI <= 0 or not WORKSPACE_DIR.is_dir():
+        return 0, 0
+    limite = time.time() - PULIZIA_GIORNI_CONVERSAZIONI * 86400
+    rimosse = liberati = 0
+    for cartella in WORKSPACE_DIR.iterdir():
+        if not cartella.is_dir() or cartella.is_symlink() or cartella.name.startswith("."):
+            continue
+        with contextlib.suppress(OSError):
+            if _ultima_modifica(cartella) < limite:
+                dimensione = _dimensione(cartella)
+                shutil.rmtree(cartella)
+                rimosse += 1
+                liberati += dimensione
+                logger.info(f"Pulizia: rimossa la cartella della conversazione '{cartella.name}' (inattiva)")
+    return rimosse, liberati
+
+
 def pulisci() -> str:
     """Una passata di pulizia; ritorna il resoconto."""
     totale_file = totale_byte = 0
@@ -59,7 +91,10 @@ def pulisci() -> str:
         for cartella in [WORKSPACE_DIR / "screenshot", *WORKSPACE_DIR.glob("*/screenshot")]:
             n, b = _rimuovi_vecchi(cartella, PULIZIA_GIORNI_SCREENSHOT, "*.png")
             totale_file, totale_byte = totale_file + n, totale_byte + b
-    return f"Pulizia: rimossi {totale_file} file vecchi, liberati {totale_byte / 1e6:.1f} MB"
+    conversazioni, b = _pulisci_conversazioni()
+    totale_byte += b
+    extra = f", {conversazioni} cartelle di conversazioni inattive" if conversazioni else ""
+    return f"Pulizia: rimossi {totale_file} file vecchi{extra}, liberati {totale_byte / 1e6:.1f} MB"
 
 
 def _dimensione(percorso: Path) -> int:

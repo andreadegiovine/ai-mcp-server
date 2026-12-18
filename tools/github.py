@@ -30,7 +30,14 @@ from nucleo.invii import chiedi_conferma, prendi_attesa, registra_invio
 from nucleo.sandbox import esegui_comando
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import tronca
-from nucleo.workspace import IdConversazione, cartella_lavoro, env_sicuro, percorso_workspace, relativo
+from nucleo.workspace import (
+    IdConversazione,
+    IdConversazioneFacoltativo,
+    cartella_lavoro,
+    env_sicuro,
+    percorso_workspace,
+    relativo,
+)
 
 GITHUB_TOKEN = env_str("GITHUB_TOKEN")
 GITHUB_REPO_AUTORIZZATI = env_lista("GITHUB_REPO_AUTORIZZATI")
@@ -249,24 +256,7 @@ async def github_clona(repo: str, ramo: str = "", cartella: str = "", id_convers
     return f"Clonato {repo} in {relativo(dest, base)} (ramo {attuale})."
 
 
-@tool(
-    "github_stato",
-    title="Stato del repository",
-    description=(
-        "Mostra lo stato di un repository clonato: ramo, file modificati, ultimi commit e commit non ancora "
-        "inviati a GitHub. 'cartella' è la cartella del repository nel workspace."
-    ),
-    group="github",
-    read_only=True,
-    annunci=[
-        "Controllo lo stato della repo…",
-        "Vedo le modifiche…",
-        "Controllo i commit…",
-        "Verifico lo stato del repository…",
-        "Do un'occhiata alla repo…",
-    ],
-)
-async def github_stato(cartella: str, id_conversazione: IdConversazione = None) -> str:
+async def _stato_repo(cartella: str, id_conversazione: str | None) -> str:
     repo_dir, base = _cartella_repo(cartella, id_conversazione)
     ramo = await _ramo_corrente(repo_dir, base)
     _, stato = await _git_locale(["status", "--short"], repo_dir, base)
@@ -286,25 +276,31 @@ async def github_stato(cartella: str, id_conversazione: IdConversazione = None) 
 
 @tool(
     "github_commit",
-    title="Salva un commit",
+    title="Stato e commit del repository",
     description=(
-        "Registra le modifiche di un repository clonato in un commit locale. Senza 'file' include tutte le "
-        "modifiche; altrimenti solo i file indicati (percorsi relativi al repository, separati da virgola). "
-        "Il commit resta locale finché non usi github_push."
+        "Senza 'messaggio' mostra lo stato di un repository clonato: ramo, file modificati, ultimi commit e "
+        "commit non ancora inviati a GitHub. Con 'messaggio' registra le modifiche in un commit locale: senza "
+        "'file' include tutte le modifiche, altrimenti solo i file indicati (percorsi relativi al repository, "
+        "separati da virgola). Il commit resta locale finché non usi github_push. 'cartella' è la cartella del "
+        "repository nel workspace."
     ),
     group="github",
     annunci=[
         "Faccio il commit…",
-        "Registro le modifiche…",
+        "Controllo lo stato della repo…",
         "Salvo il commit…",
         "Preparo il commit…",
         "Memorizzo le modifiche…",
     ],
 )
-async def github_commit(cartella: str, messaggio: str, file: str = "", id_conversazione: IdConversazione = None) -> str:
-    repo_dir, base = _cartella_repo(cartella, id_conversazione)
+async def github_commit(
+    cartella: str, messaggio: str = "", file: str = "", id_conversazione: IdConversazione = None
+) -> str:
     if not messaggio.strip():
-        raise UserError("Il messaggio del commit è obbligatorio.")
+        if file.strip():
+            raise UserError("Il messaggio del commit è obbligatorio.")
+        return await _stato_repo(cartella, id_conversazione)
+    repo_dir, base = _cartella_repo(cartella, id_conversazione)
     elenco = [f.strip() for f in file.split(",") if f.strip()]
     for f in elenco:
         percorso_workspace(f, repo_dir)  # niente percorsi fuori dal repository
@@ -347,7 +343,7 @@ async def github_push(
     ctx: Context | None = None,
 ) -> str:
     if codice_conferma.strip():
-        dati = prendi_attesa(codice_conferma, "github_push")
+        dati = prendi_attesa(codice_conferma, "github_push", id_conversazione)
         repo_dir, base = Path(dati["repo_dir"]), Path(dati["base"])
         repo = await asyncio.to_thread(controlla_config_per_push, repo_dir)
         _, testa = await _git_locale(["rev-parse", "HEAD"], repo_dir, base)
@@ -381,7 +377,7 @@ async def github_push(
         anteprima = (
             f"Repository: {repo}\nRamo: {destinazione}{' (nuovo)' if nuovo else ''}\nCommit:\n{tronca(commit, 1500)}"
         )
-        attesa = await chiedi_conferma(ctx, "github_push", dati, frase, anteprima, "github_push")
+        attesa = await chiedi_conferma(ctx, "github_push", dati, frase, anteprima, "github_push", id_conversazione)
         if attesa is not None:
             return attesa
     codice, uscita = await asyncio.to_thread(
@@ -445,10 +441,11 @@ async def github_crea_pull_request(
     descrizione: str = "",
     base: str = "",
     codice_conferma: str = "",
+    id_conversazione: IdConversazioneFacoltativo = None,
     ctx: Context | None = None,
 ) -> str:
     if codice_conferma.strip():
-        dati = prendi_attesa(codice_conferma, "github_pr")
+        dati = prendi_attesa(codice_conferma, "github_pr", id_conversazione)
     else:
         repo = _controlla_repo(repo)
         if not titolo.strip() or not _RE_RAMO.match(ramo.strip()):
@@ -466,7 +463,9 @@ async def github_crea_pull_request(
             f"Repository: {repo}\nDa: {dati['ramo']} → {destinazione}\nTitolo: {dati['titolo']}\n"
             f"Descrizione:\n{tronca(dati['descrizione'], 1500) or '(vuota)'}"
         )
-        attesa = await chiedi_conferma(ctx, "github_pr", dati, frase, anteprima, "github_crea_pull_request")
+        attesa = await chiedi_conferma(
+            ctx, "github_pr", dati, frase, anteprima, "github_crea_pull_request", id_conversazione
+        )
         if attesa is not None:
             return attesa
     pr = await asyncio.to_thread(

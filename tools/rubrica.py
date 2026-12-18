@@ -64,23 +64,7 @@ def telefono_leggibile(numero: str) -> str:
     return numero[len(pref) :] if numero.startswith(pref) else numero
 
 
-@tool(
-    "rubrica_salva",
-    title="Salva contatto",
-    description=(
-        "Salva o aggiorna un contatto nella rubrica (email e/o numero di telefono WhatsApp). Per i recapiti "
-        "dell'utente stesso usa nome='io'. Usalo SUBITO quando l'utente ti comunica un indirizzo email o un "
-        "numero, così la prossima volta non dovrai chiederlo. I campi non indicati restano invariati."
-    ),
-    annunci=[
-        "Salvo il contatto…",
-        "Annoto in rubrica…",
-        "Registro il recapito…",
-        "Aggiungo alla rubrica…",
-        "Memorizzo il contatto…",
-    ],
-)
-async def rubrica_salva(nome: str, email: str = "", telefono: str = "", note: str = "") -> str:
+def _salva(nome: str, email: str, telefono: str, note: str) -> str:
     chiave = chiave_contatto(nome)
     if not chiave:
         raise UserError("Indica il nome del contatto ('io' per l'utente).")
@@ -123,23 +107,7 @@ def _descr_contatto(c: dict) -> str:
     return " · ".join(parti)
 
 
-@tool(
-    "rubrica_cerca",
-    title="Cerca contatti",
-    description=(
-        "Cerca nella rubrica (nome, email, telefono, note). Senza testo elenca tutti i contatti. 'io' indica "
-        "l'utente stesso."
-    ),
-    read_only=True,
-    annunci=[
-        "Controllo la rubrica…",
-        "Cerco il contatto…",
-        "Vedo in rubrica…",
-        "Cerco tra i contatti…",
-        "Consulto la rubrica…",
-    ],
-)
-async def rubrica_cerca(testo: str = "") -> str:
+def _cerca(testo: str) -> str:
     contatti = RUBRICA.load()
     if testo.strip():
         toks = normalizza(testo).split()
@@ -157,28 +125,13 @@ async def rubrica_cerca(testo: str = "") -> str:
     return f"{len(contatti)} contatti:\n" + "\n".join(f"- {_descr_contatto(c)}" for c in contatti)
 
 
-@tool(
-    "rubrica_elimina",
-    title="Elimina contatto",
-    description=(
-        "Elimina un contatto dalla rubrica, oppure solo la sua email o il suo telefono (campo='email' o 'telefono')."
-    ),
-    destructive=True,
-    annunci=[
-        "Cancello il contatto…",
-        "Rimuovo dalla rubrica…",
-        "Cancello dalla rubrica…",
-        "Tolgo il contatto dalla rubrica…",
-        "Elimino il contatto…",
-    ],
-)
-async def rubrica_elimina(nome: str, campo: Literal["tutto", "email", "telefono"] = "tutto") -> str:
+def _elimina(nome: str, campo: str) -> str:
     chiave = chiave_contatto(nome)
     contatti = RUBRICA.load()
     c = next((x for x in contatti if x["chiave"] == chiave), None)
     if c is None:
         raise UserError(f"Nessun contatto '{nome}' in rubrica.")
-    if campo == "tutto":
+    if campo not in ("email", "telefono"):
         contatti.remove(c)
         esito = f"Contatto '{nome_leggibile(chiave)}' eliminato."
     else:
@@ -186,6 +139,41 @@ async def rubrica_elimina(nome: str, campo: Literal["tutto", "email", "telefono"
         esito = f"Rimosso il campo {campo} di '{nome_leggibile(chiave)}'."
     RUBRICA.save(contatti)
     return esito
+
+
+@tool(
+    "rubrica",
+    title="Rubrica",
+    description=(
+        "Rubrica dei contatti (email e numero WhatsApp); per l'utente stesso usa nome='io'. "
+        "azione='cerca': cerca per nome, email, telefono o note (nome vuoto = tutti i contatti). "
+        "azione='salva': salva o aggiorna un contatto (i campi non indicati restano invariati); usala SUBITO "
+        "quando l'utente comunica un indirizzo email o un numero, così la prossima volta non dovrai chiederlo. "
+        "azione='elimina': elimina il contatto, oppure solo campo='email' o campo='telefono'."
+    ),
+    annunci=[
+        "Controllo la rubrica…",
+        "Cerco tra i contatti…",
+        "Annoto in rubrica…",
+        "Aggiorno la rubrica…",
+        "Consulto la rubrica…",
+    ],
+)
+async def rubrica(
+    azione: Literal["cerca", "salva", "elimina"] = "cerca",
+    nome: str = "",
+    email: str = "",
+    telefono: str = "",
+    note: str = "",
+    campo: Literal["tutto", "email", "telefono"] = "tutto",
+) -> str:
+    if azione == "salva":
+        return _salva(nome, email, telefono, note)
+    if azione == "elimina":
+        if not nome.strip():
+            raise UserError("Indica il nome del contatto da eliminare.")
+        return _elimina(nome, campo)
+    return _cerca(nome)
 
 
 def risolvi_destinatario(destinatario: str, campo: Literal["email", "telefono"]) -> tuple[str | None, str, str]:
@@ -231,7 +219,7 @@ def risolvi_destinatario(destinatario: str, campo: Literal["email", "telefono"])
         (
             f"Non ho un {cosa} per {nome_leggibile(chiave)}: l'invio non è stato preparato.\n"
             f"Frase da dire, in italiano (usala così com'è):\n{frase}\n"
-            f"Quando l'utente risponde: 1) salva il recapito con rubrica_salva(nome='{nome_salva}', "
+            f"Quando l'utente risponde: 1) salva il recapito con rubrica(azione='salva', nome='{nome_salva}', "
             f"{campo}='<recapito>'); 2) richiama {nome_tool} con destinatario='{nome_salva}' e gli stessi contenuti."
         ),
     )
