@@ -32,13 +32,24 @@ PREFISSO_ROTTA = "/file/"
 
 _ESTENSIONI_IMMAGINE = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 # File di testo che i browser scaricherebbero invece di mostrarli (markdown, CSV, codice, log...): serviti come
-# testo semplice, così si leggono nel browser. L'HTML resta HTML, mostrato senza script (vedi Content-Security-Policy).
+# testo semplice, così si leggono nel browser. L'HTML resta HTML (vedi _CSP_HTML).
 _ESTENSIONI_TESTO = {
     ".md", ".markdown", ".csv", ".tsv", ".log", ".txt", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
     ".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".sh", ".bash", ".sql", ".java", ".c", ".h",
     ".cpp", ".hpp", ".go", ".rs", ".rb", ".php", ".kt", ".swift", ".lua", ".r", ".tex", ".srt", ".vtt", ".diff",
     ".patch", ".ics", ".vcf", ".jsonl", ".ndjson",
 }  # fmt: skip
+# Pagine HTML (es. mock creati dall'agente): gli script girano, ma in una sandbox con origine opaca, quindi senza
+# accesso al server che le pubblica (né alle sue rotte né ai suoi dati) e senza localStorage o cookie. Le risorse
+# esterne si caricano solo in HTTPS (CDN, font, API pubbliche); niente moduli inviati, niente <base>.
+_CSP_HTML = (
+    "sandbox allow-scripts allow-modals allow-popups allow-downloads; default-src 'none'; "
+    "script-src 'unsafe-inline' 'unsafe-eval' https:; style-src 'unsafe-inline' https:; "
+    "img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src https:; "
+    "frame-src https:; form-action 'none'; base-uri 'none'"
+)
+# Tutto il resto (SVG compresi, che possono contenere script): nessuno script
+_CSP_ALTRI = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
 _chiave_cache: bytes | None = None
 # percorso relativo -> istante (epoch) prima del quale i link emessi per quel file non valgono più
 REVOCHE = JsonStore(DATA_DIR / "link_revocati.json", {})
@@ -165,6 +176,8 @@ async def servi_file(request):
         return PlainTextResponse("Link non valido", status_code=403)
     if not percorso.is_file():
         return PlainTextResponse("File non più disponibile", status_code=404)
+    if request.path_params["nome"] != percorso.name:  # es. "stile.css" relativo a una pagina: non è questo file
+        return PlainTextResponse("File non trovato", status_code=404)
     tipo = mimetypes.guess_type(percorso.name)[0] or "application/octet-stream"
     if percorso.suffix.lower() in _ESTENSIONI_TESTO or (tipo.startswith("text/") and tipo != "text/html"):
         tipo = "text/plain; charset=utf-8"
@@ -179,6 +192,6 @@ async def servi_file(request):
         headers={
             "Cache-Control": "private, max-age=3600",
             "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+            "Content-Security-Policy": _CSP_HTML if tipo == "text/html" else _CSP_ALTRI,
         },
     )

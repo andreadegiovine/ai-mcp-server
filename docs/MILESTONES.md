@@ -14,7 +14,7 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ### Attività svolte
 - ✅ `naviga_apri`, `screenshot_pagina` e `leggi_pagina_web` aprono i file della cartella della conversazione (percorso, cartella con `index.html` o `file://`) su un indirizzo interno (`https://workspace.invalid`) servito dal server: funzionano CSS, script, immagini e link relativi, senza rete e senza esporre nulla; confinamento alla cartella (anche con i symlink), solo GET, `BROWSER_FILE_MAX_MB`
-- ✅ link ai file serviti sempre `inline`: decide il browser se mostrarli o scaricarli; testi e codice come `text/plain`, HTML senza script (CSP sandbox)
+- ✅ link ai file serviti sempre `inline`: decide il browser se mostrarli o scaricarli; testi e codice come `text/plain`; pagine HTML con gli script attivi in una sandbox con origine opaca (nessun accesso al server, risorse esterne solo in HTTPS); una risorsa relativa (`stile.css`) risponde 404 invece di restituire la pagina
 - ✅ README: link in HTTPS con `MCP_URL_PUBBLICO` quando OpenWebUI è in HTTPS; test (398 controlli, nuova area `browser_locale`)
 
 ### Decisioni prese

@@ -680,7 +680,7 @@ http://IP_DEL_SERVER:8000/file/<token>/nome.png
 - Il token contiene il percorso e la scadenza (`LINK_FILE_GIORNI`, 30 giorni) ed è firmato: non si può modificare per leggere altri file, e funziona solo per file del workspace.
 - I link non richiedono la chiave API, perché un tag `<img>` non può inviarla. Tutte le altre rotte la richiedono ancora.
 - `screenshot_pagina`, `vedi_immagine` (per i file locali) e `scarica_file` restituiscono già il markdown pronto (`![...](link)` per le immagini, `[...](link)` per gli altri file). Per qualsiasi altro file, per esempio un grafico creato con `esegui_python`, l'agente usa `link_file`.
-- Decide il browser: immagini, PDF, audio, video, testi (anche markdown, CSV, log e codice) e pagine HTML si aprono nella scheda; documenti Office, archivi e gli altri formati vengono scaricati. Le pagine HTML si vedono senza eseguire script.
+- Decide il browser: immagini, PDF, audio, video, testi (anche markdown, CSV, log e codice) e pagine HTML si aprono nella scheda; documenti Office, archivi e gli altri formati vengono scaricati. Le pagine HTML, per esempio un mock creato dall'agente, funzionano con i loro script ma in una sandbox: non accedono al server che le pubblica né ai suoi dati, non hanno `localStorage` né cookie e caricano risorse esterne (CDN, font, API) solo in HTTPS. Ogni link vale per un solo file: un mock da mostrare all'utente va fatto in un unico file HTML, con CSS e script dentro la pagina o da CDN.
 
 Non serve configurare nulla: per i link il server usa l'indirizzo con cui il client lo ha raggiunto (quello inserito in OpenWebUI, es. `http://192.168.1.11:8000/`). Il browser deve poter raggiungere lo stesso indirizzo, e in una rete locale di solito è così.
 

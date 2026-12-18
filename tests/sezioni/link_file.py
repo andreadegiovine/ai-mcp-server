@@ -10,6 +10,7 @@ from comune import (
     testo,
 )
 
+import nucleo.browser as n_browser
 import nucleo.link_file as n_link
 
 
@@ -54,6 +55,39 @@ async def esegui(k):
             and rr.headers.get("content-disposition", "").startswith("inline"),
             rr.headers,
         )
+        (DATA / "workspace" / "docs" / "pagina mock.html").write_text(
+            "<title>Mock</title><p id='e'>statico</p><script>"
+            "const e = document.getElementById('e'); e.textContent = 'script eseguito';"
+            "fetch(location.origin + '/health').then(() => e.textContent += ' / server raggiunto')"
+            ".catch(() => e.textContent += ' / server non raggiungibile');</script>"
+        )
+        t_html = testo(await call("link_file", percorso="pagina mock.html", id_conversazione="docs"))
+        url_html = t_html.split("](")[1].split(")")[0]
+        rr = await c.get(url_html)
+        csp = rr.headers.get("content-security-policy", "")
+        check(
+            "link: pagina HTML con script in sandbox (origine opaca)",
+            rr.status_code == 200 and "allow-scripts" in csp and "allow-same-origin" not in csp,
+            rr.headers,
+        )
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as pw:
+            b = await pw.chromium.launch(executable_path=n_browser.CHROMIUM_PATH or None)
+            try:
+                pg = await b.new_page()
+                await pg.goto(url_html)
+                await pg.wait_for_function("document.body.innerText.includes('/')", timeout=5000)
+                corpo = await pg.inner_text("body")
+            finally:
+                await b.close()
+        check(
+            "link: nel browser gli script del mock girano, ma non raggiungono il server",
+            corpo == "script eseguito / server non raggiungibile",
+            corpo,
+        )
+        rr = await c.get(url_html.rsplit("/", 1)[0] + "/stile.css")
+        check("link: risorsa relativa di una pagina non confusa con la pagina", rr.status_code == 404, rr.status_code)
         manomesso = url_img.replace("/file/", "/file/x", 1)
         rr = await c.get(manomesso)
         check("link: token manomesso rifiutato", rr.status_code == 403, rr.status_code)
