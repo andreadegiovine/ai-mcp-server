@@ -24,6 +24,8 @@ except ImportError:  # pragma: no cover
 
 
 WEB_ALLOW_PRIVATE_URLS = env_bool("WEB_ALLOW_PRIVATE_URLS", False)
+# Indirizzo interno con cui il browser apre i file della conversazione (vedi nucleo/browser.py): non esiste in rete
+HOST_WORKSPACE = "workspace.invalid"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )

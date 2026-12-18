@@ -2,15 +2,18 @@
 
 import asyncio
 import contextlib
+import mimetypes
 import os
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote, urlparse
 
 from nucleo.configurazione import DATA_DIR, TZ_NAME, env_int, env_str, logger
 from nucleo.proxy_rete import PROXY
-from nucleo.rete import USER_AGENT, url_consentito
+from nucleo.rete import HOST_WORKSPACE, USER_AGENT, controlla_url, url_consentito
 from nucleo.server import FUNZIONALITA, UserError
+from nucleo.workspace import percorso_workspace, relativo
 
 try:
     from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
@@ -23,6 +26,83 @@ BROWSER_PROXY = env_str("BROWSER_PROXY")  # proxy a monte del browser; vuoto = q
 BROWSER_MAX_PAGES = env_int("BROWSER_MAX_PAGES", 3)
 PLAYWRIGHT_DISPONIBILE = async_playwright is not None
 FUNZIONALITA["web"] = PLAYWRIGHT_DISPONIBILE
+
+# File della conversazione aperti nel browser (mock, pagine generate, report HTML): il browser li vede su questo
+# indirizzo, che non esiste in rete. Le richieste verso di esso le serve il server leggendo la cartella della
+# conversazione, così funzionano anche CSS, script e immagini con percorsi relativi, senza esporre nulla.
+ORIGINE_WORKSPACE = f"https://{HOST_WORKSPACE}"
+BROWSER_FILE_MAX_MB = env_int("BROWSER_FILE_MAX_MB", 50)
+
+
+def e_url_workspace(url: str) -> bool:
+    try:
+        return (urlparse(url).hostname or "") == HOST_WORKSPACE
+    except ValueError:
+        return False
+
+
+# estensioni che indicano un file anche se il file non c'è (per dire "non trovato" invece di cercarlo online)
+_ESTENSIONI_PAGINA = {".html", ".htm", ".svg", ".pdf", ".png", ".jpg", ".jpeg", ".txt", ".json", ".xml", ".csv"}
+
+
+def _sembra_percorso(v: str, base: Path) -> bool:
+    if v.startswith(("/", "./", "../", "~")) or (base / v).exists():
+        return True
+    primo = v.split("/", 1)[0]
+    return "." not in primo or ("/" not in v and Path(primo).suffix.lower() in _ESTENSIONI_PAGINA)
+
+
+def url_o_file(valore: str, base: Path | None) -> str:
+    """
+    URL da aprire nel browser: un indirizzo web (verificato anti-SSRF) oppure un file della cartella della
+    conversazione, indicato come percorso ('mock/index.html', '/percorso/assoluto') o come file://.
+    """
+    v = (valore or "").strip()
+    percorso = None
+    if e_url_workspace(v):
+        percorso = unquote(urlparse(v).path).lstrip("/") or "."
+    elif v.lower().startswith("file:"):
+        percorso = unquote(urlparse(v).path)
+    elif "://" not in v and base is not None and _sembra_percorso(v, base):
+        percorso = v
+    if percorso is None:
+        return controlla_url(v)
+    if base is None:
+        raise UserError(
+            f"Non apro {v[:80]}: per un file locale indica id_conversazione, il file va cercato nella sua cartella."
+        )
+    p = percorso_workspace(percorso, base)
+    if p.is_dir() and (p / "index.html").is_file():
+        p = p / "index.html"
+    if not p.is_file():
+        raise UserError(f"File non trovato nella cartella della conversazione: {percorso}")
+    return f"{ORIGINE_WORKSPACE}/{quote(relativo(p, base))}"
+
+
+async def servi_da_workspace(route, base: Path) -> None:
+    """Risponde a una richiesta verso ORIGINE_WORKSPACE con il file della cartella (solo lettura, niente fuori)."""
+    req = route.request
+    if req.method.upper() not in ("GET", "HEAD"):
+        await route.fulfill(status=405, content_type="text/plain", body="Metodo non consentito")
+        return
+    rel = unquote(urlparse(req.url).path).lstrip("/") or "."
+    try:
+        p = percorso_workspace(rel, base)
+    except UserError:
+        await route.fulfill(status=403, content_type="text/plain", body="Fuori dalla cartella della conversazione")
+        return
+    if p.is_dir():
+        p = p / "index.html"
+    if not p.is_file():
+        await route.fulfill(status=404, content_type="text/plain", body="File non trovato")
+        return
+    if p.stat().st_size > BROWSER_FILE_MAX_MB * 1024 * 1024:
+        await route.fulfill(status=413, content_type="text/plain", body="File troppo grande")
+        return
+    tipo = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+    if tipo.startswith("text/") or tipo in ("application/javascript", "application/json", "image/svg+xml"):
+        tipo += "; charset=utf-8"
+    await route.fulfill(path=str(p), content_type=tipo, headers={"Cache-Control": "no-store"})
 
 
 class BrowserManager:
@@ -112,6 +192,9 @@ class BrowserManager:
         if url.startswith(("data:", "blob:", "about:")):
             await route.continue_()
             return
+        if e_url_workspace(url):  # servito solo dalle pagine aperte per una conversazione (vedi pagina(base=...))
+            await route.abort("blockedbyclient")
+            return
         ok, motivo = await asyncio.to_thread(url_consentito, url)
         if not ok:
             logger.warning(f"Richiesta browser bloccata: {url} ({motivo})")
@@ -127,7 +210,8 @@ class BrowserManager:
             return await self._avvia()
 
     @contextlib.asynccontextmanager
-    async def pagina(self, blocca_media: bool = True):
+    async def pagina(self, blocca_media: bool = True, base: Path | None = None):
+        """Pagina temporanea del contesto condiviso; con 'base' apre anche i file di quella cartella."""
         if self._sem is None:
             self._sem = asyncio.Semaphore(BROWSER_MAX_PAGES)
         async with self._sem:
@@ -142,6 +226,8 @@ class BrowserManager:
                         await route.fallback()
 
                 await page.route("**/*", _blocca)
+            if base is not None:  # registrata per ultima: ha la precedenza sulle altre per quell'indirizzo
+                await page.route(f"{ORIGINE_WORKSPACE}/**", lambda route: servi_da_workspace(route, base))
             try:
                 yield page
             finally:

@@ -178,7 +178,8 @@ class ProxyFiltrante:
             porta = int(porta_s)
             ip = await asyncio.to_thread(_destinazione_consentita, host, porta)
         except (ValueError, _Rifiutato) as e:
-            logger.warning(f"[rete] connessione bloccata verso {host}:{porta_s}: {e}")
+            if host != rete.HOST_WORKSPACE:  # il browser ci prova da sé, ma quelle richieste le serve il server
+                logger.warning(f"[rete] connessione bloccata verso {host}:{porta_s}: {e}")
             await _rispondi(w, "403 Forbidden", f"Destinazione non consentita ({host}): {e}")
             return
         try:

@@ -7,18 +7,24 @@ import os
 import re
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from mcp.server.fastmcp import Context
 from mcp.types import TextContent
 
-from nucleo.browser import BROWSER, PLAYWRIGHT_DISPONIBILE, accetta_cookie
+from nucleo.browser import BROWSER, PLAYWRIGHT_DISPONIBILE, accetta_cookie, e_url_workspace, url_o_file
 from nucleo.configurazione import env_int
 from nucleo.link_file import nota_link
 from nucleo.rete import controlla_url, http_get, immagine_a_contenuto, richiesta_sicura
 from nucleo.server import UserError, tool
 from nucleo.utilita import now
-from nucleo.workspace import IdConversazione, cartella_lavoro, percorso_workspace, relativo
+from nucleo.workspace import (
+    IdConversazione,
+    IdConversazioneFacoltativo,
+    cartella_lavoro,
+    percorso_workspace,
+    relativo,
+)
 
 try:
     import trafilatura
@@ -66,14 +72,22 @@ def _dividi_in_parti(testo: str, dim: int) -> list[str]:
     return parti or [""]
 
 
-async def _scarica_pagina(url: str) -> str:
-    """Ritorna testo completo (con intestazione) di una pagina HTML o PDF. Cache 10 minuti."""
-    cache = _cache_pagine.get(url)
+async def _scarica_pagina(url: str, base: Path | None = None) -> str:
+    """
+    Ritorna testo completo (con intestazione) di una pagina HTML o PDF. Cache 10 minuti (non per i file della
+    conversazione, che cambiano mentre l'agente ci lavora). 'base': cartella per gli URL di ORIGINE_WORKSPACE.
+    """
+    locale = e_url_workspace(url)
+    cache = None if locale else _cache_pagine.get(url)
     if cache and time.time() - cache[0] < 600:
         return cache[1]
 
     is_pdf = urlparse(url).path.lower().endswith(".pdf")
-    if not is_pdf:
+    if is_pdf and locale:
+        p = percorso_workspace(unquote(urlparse(url).path).lstrip("/"), base)
+        testo = await asyncio.to_thread(_testo_da_pdf, await asyncio.to_thread(p.read_bytes))
+        return f"Documento PDF: {relativo(p, base)}\n\n{testo or '(nessun testo estraibile, forse PDF scansionato)'}"
+    if not is_pdf and not locale:
         with contextlib.suppress(Exception):
             h = await asyncio.to_thread(lambda: richiesta_sicura("HEAD", url, timeout=8, allow_redirects=False))
             is_pdf = "application/pdf" in h.headers.get("content-type", "")
@@ -84,10 +98,12 @@ async def _scarica_pagina(url: str) -> str:
         completo = f"Documento PDF: {finale}\n\n{testo or '(nessun testo estraibile, forse PDF scansionato)'}"
     else:
         if not PLAYWRIGHT_DISPONIBILE:
+            if locale:
+                raise UserError("Playwright non disponibile: per i file locali usa file_leggi o leggi_documento.")
             dati, _, finale = await asyncio.to_thread(http_get, url)
             html, titolo, immagini = dati.decode("utf-8", "ignore"), "", []
         else:
-            async with BROWSER.pagina() as page:
+            async with BROWSER.pagina(base=base) as page:
                 resp = await page.goto(url, wait_until="domcontentloaded", timeout=25000)
                 with contextlib.suppress(Exception):
                     await page.wait_for_load_state("networkidle", timeout=5000)
@@ -136,6 +152,8 @@ async def _scarica_pagina(url: str) -> str:
             )
         completo = intest + "\n" + re.sub(r"\n{3,}", "\n\n", testo)
 
+    if locale:
+        return completo
     _cache_pagine[url] = (time.time(), completo)
     if len(_cache_pagine) > 50:
         for k in sorted(_cache_pagine, key=lambda k: _cache_pagine[k][0])[:10]:
@@ -150,7 +168,8 @@ async def _scarica_pagina(url: str) -> str:
         "Apre un URL (pagine web o PDF) con un browser reale ed estrae il testo pulito in markdown, "
         "con titolo e immagini principali. I contenuti lunghi sono divisi in parti: usa il parametro "
         "'parte' (2, 3, ...) per continuare. Usalo dopo una ricerca per leggere le fonti, o quando "
-        "l'utente invia un link chiedendo analisi o riassunti."
+        "l'utente invia un link chiedendo analisi o riassunti. Legge anche le pagine HTML della cartella della "
+        "conversazione dopo averle eseguite nel browser (es. un mock): passa il percorso e id_conversazione."
     ),
     read_only=True,
     annunci=[
@@ -161,9 +180,10 @@ async def _scarica_pagina(url: str) -> str:
         "Consulto la pagina…",
     ],
 )
-async def leggi_pagina_web(url: str, parte: int = 1) -> str:
-    url = await asyncio.to_thread(controlla_url, url)
-    completo = await _scarica_pagina(url)
+async def leggi_pagina_web(url: str, parte: int = 1, id_conversazione: IdConversazioneFacoltativo = None) -> str:
+    base = cartella_lavoro(id_conversazione) if id_conversazione else None
+    url = await asyncio.to_thread(url_o_file, url, base)
+    completo = await _scarica_pagina(url, base)
     parti = _dividi_in_parti(completo, WEB_CHUNK_CHARS)
     parte = max(1, int(parte or 1))
     if parte > len(parti):
@@ -182,7 +202,8 @@ async def leggi_pagina_web(url: str, parte: int = 1) -> str:
     description=(
         "Apre un URL e restituisce uno screenshot (immagine) della pagina, utile per vedere layout, grafici, "
         "mappe o contenuti visivi che il testo non descrive. Lo screenshot viene anche salvato nel workspace."
-        " Lavora nella cartella della conversazione (id_conversazione)."
+        " Apre anche i file della cartella della conversazione (es. un mock 'mock/index.html'): passa il percorso"
+        " al posto dell'URL. Lavora nella cartella della conversazione (id_conversazione)."
     ),
     read_only=True,
     annunci=[
@@ -199,8 +220,8 @@ async def screenshot_pagina(
     base = cartella_lavoro(id_conversazione)
     if not PLAYWRIGHT_DISPONIBILE:
         raise UserError("Playwright non disponibile.")
-    url = await asyncio.to_thread(controlla_url, url)
-    async with BROWSER.pagina(blocca_media=False) as page:
+    url = await asyncio.to_thread(url_o_file, url, base)
+    async with BROWSER.pagina(blocca_media=False, base=base) as page:
         await page.goto(url, wait_until="domcontentloaded", timeout=25000)
         with contextlib.suppress(Exception):
             await page.wait_for_load_state("networkidle", timeout=6000)

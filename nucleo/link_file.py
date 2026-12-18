@@ -31,7 +31,14 @@ LINK_FILE_SEGRETO = env_str("LINK_FILE_SEGRETO")
 PREFISSO_ROTTA = "/file/"
 
 _ESTENSIONI_IMMAGINE = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
-_INLINE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "application/pdf", "text/plain"}
+# File di testo che i browser scaricherebbero invece di mostrarli (markdown, CSV, codice, log...): serviti come
+# testo semplice, così si leggono nel browser. L'HTML resta HTML, mostrato senza script (vedi Content-Security-Policy).
+_ESTENSIONI_TESTO = {
+    ".md", ".markdown", ".csv", ".tsv", ".log", ".txt", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
+    ".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".sh", ".bash", ".sql", ".java", ".c", ".h",
+    ".cpp", ".hpp", ".go", ".rs", ".rb", ".php", ".kt", ".swift", ".lua", ".r", ".tex", ".srt", ".vtt", ".diff",
+    ".patch", ".ics", ".vcf", ".jsonl", ".ndjson",
+}  # fmt: skip
 _chiave_cache: bytes | None = None
 # percorso relativo -> istante (epoch) prima del quale i link emessi per quel file non valgono più
 REVOCHE = JsonStore(DATA_DIR / "link_revocati.json", {})
@@ -159,13 +166,16 @@ async def servi_file(request):
     if not percorso.is_file():
         return PlainTextResponse("File non più disponibile", status_code=404)
     tipo = mimetypes.guess_type(percorso.name)[0] or "application/octet-stream"
-    disposizione = "inline" if tipo in _INLINE else "attachment"
+    if percorso.suffix.lower() in _ESTENSIONI_TESTO or (tipo.startswith("text/") and tipo != "text/html"):
+        tipo = "text/plain; charset=utf-8"
     logger.info(f"File servito tramite link: {percorso.relative_to(WORKSPACE_DIR)}")
+    # "inline": decide il browser, che mostra ciò che sa aprire (immagini, PDF, testo, audio, video, HTML)
+    # e scarica il resto (Office, archivi...). Il nome del file resta quello originale anche salvandolo.
     return FileResponse(
         percorso,
         media_type=tipo,
         filename=percorso.name,
-        content_disposition_type=disposizione,
+        content_disposition_type="inline",
         headers={
             "Cache-Control": "private, max-age=3600",
             "X-Content-Type-Options": "nosniff",

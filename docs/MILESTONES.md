@@ -6,6 +6,23 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-18 · File della conversazione nel browser e link aperti dal browser
+
+### Problemi trovati
+- il browser dell'agente rifiuta `file://` e gli indirizzi locali: un mock HTML creato dall'agente non si poteva leggere né fotografare
+- i link ai file (ora in HTTPS tramite nginx) scaricavano sempre i documenti, anche quelli che il browser sa mostrare (markdown, CSV, HTML, codice)
+
+### Attività svolte
+- ✅ `naviga_apri`, `screenshot_pagina` e `leggi_pagina_web` aprono i file della cartella della conversazione (percorso, cartella con `index.html` o `file://`) su un indirizzo interno (`https://workspace.invalid`) servito dal server: funzionano CSS, script, immagini e link relativi, senza rete e senza esporre nulla; confinamento alla cartella (anche con i symlink), solo GET, `BROWSER_FILE_MAX_MB`
+- ✅ link ai file serviti sempre `inline`: decide il browser se mostrarli o scaricarli; testi e codice come `text/plain`, HTML senza script (CSP sandbox)
+- ✅ README: link in HTTPS con `MCP_URL_PUBBLICO` quando OpenWebUI è in HTTPS; test (398 controlli, nuova area `browser_locale`)
+
+### Decisioni prese
+- `MCP_URL_PUBBLICO` resta: il server MCP vede solo l'indirizzo con cui lo chiama il backend di OpenWebUI, mai quello del browser dell'utente
+- niente accesso ai server di sviluppo nella sandbox per ora: l'agente apre la versione statica generata
+
+---
+
 ## 2026-12-18 · Revisione di sicurezza e risorse, strumenti accorpati e nuovi strumenti
 
 ### Problemi trovati nell'analisi del codice

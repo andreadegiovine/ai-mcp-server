@@ -28,7 +28,7 @@ async def esegui(k):
     t = testo(await call("leggi_pagina_web", url=W + "/doc.pdf"))
     check("leggi PDF", "4200 kWh" in t, t)
     t = testo(await call("leggi_pagina_web", url="file:///etc/passwd"))
-    check("blocca file://", "rifiutato" in t, t)
+    check("blocca file:// senza conversazione", "id_conversazione" in t and "root:" not in t, t)
     t = testo(await call("leggi_pagina_web", url="http://192.168.178.48:8123/"))
     check("blocca IP privato (SSRF)", "rete locale" in t, t)
     t = testo(await call("leggi_pagina_web", url="http://localhost:18123/api/states"))

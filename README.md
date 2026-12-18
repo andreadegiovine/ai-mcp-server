@@ -58,11 +58,11 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 | Tool | Cosa fa |
 |---|---|
 | `cerca_online` | Ricerca web: Google, con ripiego automatico su DuckDuckGo e poi Bing; filtra annunci e duplicati. Con `tipo='notizie'` le ultime notizie da Google News (fonte e data); con `tipo='immagini'` cerca immagini e **allega le anteprime**, così un modello con visione può vederle, con il markdown per mostrarle in chat |
-| `leggi_pagina_web` | Apre una pagina con un browser reale (Playwright) o un **PDF** ed estrae il testo pulito in markdown; i testi lunghi sono divisi in parti |
+| `leggi_pagina_web` | Apre una pagina con un browser reale (Playwright) o un **PDF** ed estrae il testo pulito in markdown; i testi lunghi sono divisi in parti. Legge anche le pagine HTML della conversazione dopo averne eseguito gli script |
 | `vedi_immagine` | Mostra al modello un'immagine da un URL o dal workspace |
-| `screenshot_pagina` | Screenshot di una pagina web, restituito come immagine e salvato nel workspace |
+| `screenshot_pagina` | Screenshot di una pagina web o di un file della conversazione (es. un mock HTML), restituito come immagine e salvato nel workspace |
 | `scarica_file` | Scarica un file nel workspace, con limite di dimensione |
-| `naviga_apri` / `naviga_azione` | Navigazione interattiva come un utente (clic, campi, tasti, indietro; `azione='stato'` e `'chiudi'`), con una sessione che resta aperta tra le chiamate; inviare dati a un sito richiede conferma. Vedi [Navigazione interattiva](#navigazione-interattiva) |
+| `naviga_apri` / `naviga_azione` | Navigazione interattiva come un utente (clic, campi, tasti, indietro; `azione='stato'` e `'chiudi'`), con una sessione che resta aperta tra le chiamate; inviare dati a un sito richiede conferma; apre anche i file della conversazione. Vedi [Navigazione interattiva](#navigazione-interattiva) |
 
 ### Workspace (terminale e file)
 | Tool | Cosa fa |
@@ -331,6 +331,7 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | `CHROMIUM_PATH` | – | Eseguibile Chromium alternativo |
 | `BROWSER_PROXY` | `HTTPS_PROXY` | Proxy a monte per il browser. Il browser passa comunque dal proxy filtrante interno, che blocca la rete locale anche dopo un DNS rebinding e poi inoltra a questo proxy |
 | `BROWSER_MAX_PAGES` | `3` | Pagine aperte in parallelo dagli strumenti web (esclusa la navigazione interattiva) |
+| `BROWSER_FILE_MAX_MB` | `50` | Dimensione massima di un file della conversazione aperto nel browser |
 | `NAVIGA_MAX_PAGINE` | `3` | Sessioni di [navigazione interattiva](#navigazione-interattiva) aperte in tutto; oltre il limite si chiude la meno recente |
 | `NAVIGA_TIMEOUT_INATTIVITA` | `10` | Minuti di inattività dopo i quali una sessione di navigazione si chiude da sola |
 | `NAVIGA_TESTO_CHARS` | `4000` | Caratteri di testo della pagina restituiti dopo ogni azione di navigazione |
@@ -679,7 +680,7 @@ http://IP_DEL_SERVER:8000/file/<token>/nome.png
 - Il token contiene il percorso e la scadenza (`LINK_FILE_GIORNI`, 30 giorni) ed è firmato: non si può modificare per leggere altri file, e funziona solo per file del workspace.
 - I link non richiedono la chiave API, perché un tag `<img>` non può inviarla. Tutte le altre rotte la richiedono ancora.
 - `screenshot_pagina`, `vedi_immagine` (per i file locali) e `scarica_file` restituiscono già il markdown pronto (`![...](link)` per le immagini, `[...](link)` per gli altri file). Per qualsiasi altro file, per esempio un grafico creato con `esegui_python`, l'agente usa `link_file`.
-- Le immagini si aprono nel browser, gli altri file vengono scaricati.
+- Decide il browser: immagini, PDF, audio, video, testi (anche markdown, CSV, log e codice) e pagine HTML si aprono nella scheda; documenti Office, archivi e gli altri formati vengono scaricati. Le pagine HTML si vedono senza eseguire script.
 
 Non serve configurare nulla: per i link il server usa l'indirizzo con cui il client lo ha raggiunto (quello inserito in OpenWebUI, es. `http://192.168.1.11:8000/`). Il browser deve poter raggiungere lo stesso indirizzo, e in una rete locale di solito è così.
 
@@ -688,6 +689,14 @@ Se OpenWebUI raggiunge il server con un indirizzo che il browser non conosce, pe
 ```
 MCP_URL_PUBBLICO=http://192.168.1.11:8000
 ```
+
+**OpenWebUI in HTTPS.** Da una pagina HTTPS, Chrome ed Edge bloccano i download da link HTTP: la scheda si apre e si chiude senza scaricare nulla. In questo caso pubblica i link in HTTPS con un proxy (es. nginx con il certificato del dominio) che inoltra solo il percorso `/file/` al server, e indica quell'indirizzo, senza `/file` in fondo:
+
+```
+MCP_URL_PUBBLICO=https://tuonome.myfritz.net:8444
+```
+
+OpenWebUI può continuare a usare l'indirizzo locale del server: `MCP_URL_PUBBLICO` cambia solo l'indirizzo scritto nei link. Il proxy non deve inoltrare le altre rotte (`/`, `/health`), che restano raggiungibili solo dalla rete locale.
 
 ---
 
@@ -763,6 +772,7 @@ L'agente può clonare un repository, modificarlo, fare commit e push, e aprire p
 
   La conferma funziona come per email e WhatsApp: con il modulo interattivo se il client lo supporta, altrimenti l'agente ti fa la domanda e richiama lo strumento con un codice monouso. L'anteprima mostra il sito e i campi compilati, con le password nascoste. Le ricerche (moduli in GET) non chiedono conferma. Ogni invio confermato finisce in `invii.log`.
 - **Sicurezza di rete:** valgono le stesse regole degli altri strumenti web: solo http e https, nessun indirizzo della rete locale, controllo su ogni richiesta della pagina.
+- **File della conversazione:** `naviga_apri`, `screenshot_pagina` e `leggi_pagina_web` aprono anche i file della cartella della conversazione, per esempio un mock creato dall'agente. Basta passare il percorso (`mock/index.html`, una cartella con `index.html`, o `file://…`) al posto dell'URL. Il browser li vede su `https://workspace.invalid/…`, un indirizzo che non esiste in rete: è il server a rispondere leggendo i file della cartella, così CSS, script, immagini e link relativi funzionano senza esporre nulla e senza passare da internet. Si legge solo dentro la cartella di quella conversazione (niente `..`, niente symlink verso l'esterno), solo in GET, fino a `BROWSER_FILE_MAX_MB` per file; le richieste della pagina verso internet passano dai soliti controlli. I server di sviluppo avviati nel terminale (`npm run dev`) restano invece nella rete separata della sandbox: per vederli, l'agente genera la versione statica (`npm run build`) e apre quella.
 
 ---
 
@@ -951,7 +961,7 @@ Per eseguire solo alcune aree, indicale per nome (sono i file di `tests/sezioni/
 
 A ogni push GitHub Actions esegue lint (`ruff`), formattazione e tutta la suite su Python 3.11 e 3.12 ([`.github/workflows/test.yml`](.github/workflows/test.yml)); lo stato è nel badge in cima a questo README.
 
-Copre 387 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, Google Calendar (con un servizio simulato) e il parsing di date e durate.
+Copre 398 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, file della conversazione aperti nel browser (mock con CSS e script, confinamento alla cartella), Google Calendar (con un servizio simulato) e il parsing di date e durate.
 
 Richiede Chromium per Playwright. Se sono installati LibreOffice e tesseract, vengono provati anche i vecchi formati Office, gli OpenDocument e l'OCR; altrimenti quei test vengono saltati. Se Playwright non trova il browser, imposta `CHROMIUM_PATH`.
 

@@ -36,12 +36,23 @@ async def esegui(k):
         url_doc = t.split("](")[1].split(")")[0]
         rr = await c.get(url_doc)
         check(
-            "link: documento scaricabile (link markdown, non immagine)",
+            "link: documento con link markdown, il browser decide se aprirlo o scaricarlo",
             "[relazione.docx](" in t
             and "![" not in t
             and rr.status_code == 200
-            and "attachment" in rr.headers.get("content-disposition", ""),
+            and rr.headers.get("content-disposition", "").startswith("inline")
+            and "relazione.docx" in rr.headers.get("content-disposition", ""),
             (t, rr.headers),
+        )
+        (DATA / "workspace" / "docs" / "note.md").write_text("# Note\nciao")
+        t_md = testo(await call("link_file", percorso="note.md", id_conversazione="docs"))
+        rr = await c.get(t_md.split("](")[1].split(")")[0])
+        check(
+            "link: markdown e altri testi mostrati come testo nel browser",
+            rr.status_code == 200
+            and rr.headers["content-type"].startswith("text/plain")
+            and rr.headers.get("content-disposition", "").startswith("inline"),
+            rr.headers,
         )
         manomesso = url_img.replace("/file/", "/file/x", 1)
         rr = await c.get(manomesso)

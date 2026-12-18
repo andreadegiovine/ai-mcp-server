@@ -10,16 +10,24 @@ import asyncio
 import contextlib
 import json
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, quote_plus, urlparse
 
 from mcp.server.fastmcp import Context
 from mcp.types import TextContent
 
-from nucleo.browser import BROWSER, PLAYWRIGHT_DISPONIBILE, accetta_cookie
+from nucleo.browser import (
+    BROWSER,
+    PLAYWRIGHT_DISPONIBILE,
+    accetta_cookie,
+    e_url_workspace,
+    servi_da_workspace,
+    url_o_file,
+)
 from nucleo.configurazione import env_int, logger
 from nucleo.invii import chiedi_conferma, prendi_attesa, registra_invio
-from nucleo.rete import controlla_url, immagine_a_contenuto
+from nucleo.rete import immagine_a_contenuto
 from nucleo.server import UserError, tool
 from nucleo.utilita import now
 from nucleo.workspace import IdConversazione, cartella_lavoro, relativo
@@ -82,9 +90,10 @@ _JS_INVIO_MODULO = """(el) => {
 class _Sessione:
     """Contesto e pagina di una conversazione, mantenuti vivi tra le chiamate."""
 
-    def __init__(self, contesto, page: "Page"):
+    def __init__(self, contesto, page: "Page", base: Path):
         self.contesto = contesto
         self.page = page
+        self.base = base  # cartella della conversazione: i suoi file si aprono su ORIGINE_WORKSPACE
         self.lock = asyncio.Lock()
         self.ultima_attivita = time.monotonic()
         self.scritti: list[str] = []  # testi inseriti dall'agente, non ancora inviati con conferma
@@ -128,6 +137,9 @@ def _chiave(id_conversazione: str | None) -> str:
 async def _filtro_richieste(route, s: _Sessione) -> None:
     """Niente media e font; ferma l'invio di dati al sito finché l'utente non conferma."""
     req = route.request
+    if e_url_workspace(req.url):
+        await servi_da_workspace(route, s.base)
+        return
     if req.resource_type in ("media", "font"):
         await route.abort()
         return
@@ -161,7 +173,7 @@ async def _crea_sessione(chiave: str) -> _Sessione:
     contesto = await BROWSER.contesto_isolato()
     try:
         page = await contesto.new_page()
-        s = _Sessione(contesto, page)
+        s = _Sessione(contesto, page, Path(chiave))
         await page.route("**/*", lambda route: _filtro_richieste(route, s))
     except Exception:
         with contextlib.suppress(Exception):
@@ -430,7 +442,8 @@ async def _esegui_confermato(s: _Sessione, dati: dict) -> list:
         "e chiude. Ogni conversazione (id_conversazione) ha cookie e login propri, che non vengono salvati. La "
         "sessione si chiude da sola dopo qualche minuto di inattività o con naviga_azione(azione='chiudi'). "
         "Con screenshot=true "
-        "restituisce anche l'immagine della pagina."
+        "restituisce anche l'immagine della pagina. Apre anche i file della cartella della conversazione (es. un "
+        "mock 'mock/index.html'): passa il percorso al posto dell'URL; CSS, script e immagini relativi funzionano."
     ),
     group="web",
     annunci=[
@@ -443,7 +456,7 @@ async def _esegui_confermato(s: _Sessione, dati: dict) -> list:
 )
 async def naviga_apri(url: str, screenshot: bool = False, id_conversazione: IdConversazione = None) -> list:
     _browser_disponibile()
-    url = await asyncio.to_thread(controlla_url, url)
+    url = await asyncio.to_thread(url_o_file, url, cartella_lavoro(id_conversazione))
     chiave = _chiave(id_conversazione)
     s = await _sessione(chiave, crearla=True)
 
