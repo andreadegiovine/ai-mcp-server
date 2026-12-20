@@ -8,7 +8,10 @@ import time
 from dataclasses import dataclass
 from typing import Literal
 
+from mcp.server.fastmcp import Context
+
 from nucleo import echo_bridge
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool, env_int, logger
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import fmt_durata, normalizza
@@ -169,9 +172,11 @@ class BackendEcho:
             raise UserError(str(e)) from e
 
     async def riproduci(self, brano: Brano) -> None:
+        avanza("Preparo lo streaming del brano")
         info = await asyncio.to_thread(self.yt.stream, brano.video_id)
         self._url_corrente = info["url"]
         titolo = f"{brano.titolo} di {brano.artista}" if brano.artista else brano.titolo
+        avanza(f"Avvio la riproduzione su {self.nome}")
         r = await self._musica("play", url=info["url"], headers=info.get("headers") or {}, title=titolo)
         if not self.echo and r.get("echo"):
             self.echo = r["echo"]  # i comandi successivi vanno allo stesso Echo
@@ -318,6 +323,7 @@ class LettoreMusicale:
             self._estendendo = False
 
     async def riproduci(self, richiesta: str, echo: str, simili: bool) -> str:
+        avanza("Cerco il brano su YouTube")
         brani = await asyncio.to_thread(self.yt.cerca, richiesta, 5)
         if not brani:
             raise UserError(f"Nessun brano trovato su YouTube per '{richiesta}'.")
@@ -440,8 +446,9 @@ LETTORE = LettoreMusicale()
         "Faccio partire la musica…",
         "Avvio il brano…",
     ],
+    avanzamento="Preparo la musica…",
 )
-async def musica_riproduci(richiesta: str, echo: str = "", simili: bool = True) -> str:
+async def musica_riproduci(richiesta: str, echo: str = "", simili: bool = True, ctx: Context | None = None) -> str:
     if not richiesta.strip():
         raise UserError("Indica cosa riprodurre.")
     return await LETTORE.riproduci(richiesta.strip(), echo, simili)

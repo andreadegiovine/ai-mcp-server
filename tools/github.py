@@ -25,6 +25,7 @@ from pathlib import Path
 import requests
 from mcp.server.fastmcp import Context
 
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool, env_lista, env_str, logger
 from nucleo.invii import chiedi_conferma, prendi_attesa, registra_invio
 from nucleo.sandbox import esegui_comando
@@ -236,8 +237,15 @@ async def _ramo_corrente(repo_dir: Path, base: Path) -> str:
         "Preparo la repo…",
         "Clono la repository…",
     ],
+    avanzamento="Avvio del clone…",
 )
-async def github_clona(repo: str, ramo: str = "", cartella: str = "", id_conversazione: IdConversazione = None) -> str:
+async def github_clona(
+    repo: str,
+    ramo: str = "",
+    cartella: str = "",
+    id_conversazione: IdConversazione = None,
+    ctx: Context | None = None,
+) -> str:
     repo = _controlla_repo(repo)
     base = cartella_lavoro(id_conversazione)
     dest = percorso_workspace(cartella.strip() or repo.split("/")[1], base)
@@ -248,6 +256,7 @@ async def github_clona(repo: str, ramo: str = "", cartella: str = "", id_convers
         if not _RE_RAMO.match(ramo.strip()):
             raise UserError(f"Nome di ramo non valido: '{ramo}'.")
         argomenti += ["--branch", ramo.strip()]
+    avanza(f"Clono {repo} da GitHub")
     codice, uscita = await asyncio.to_thread(_git_rete, [*argomenti, _url_repo(repo), str(dest)], base)
     if codice != 0:
         raise UserError(f"Clone di {repo} non riuscito: {tronca(uscita, 600)}")
@@ -334,6 +343,7 @@ async def github_commit(
         "Preparo i commit da inviare…",
         "Lavoro al push…",
     ],
+    avanzamento="Preparo il push…",
 )
 async def github_push(
     cartella: str = "",
@@ -380,6 +390,7 @@ async def github_push(
         attesa = await chiedi_conferma(ctx, "github_push", dati, frase, anteprima, "github_push", id_conversazione)
         if attesa is not None:
             return attesa
+    avanza(f"Invio dei commit a GitHub ({dati['repo']})")
     codice, uscita = await asyncio.to_thread(
         _git_rete, ["push", "--no-verify", _url_repo(dati["repo"]), f"HEAD:refs/heads/{dati['ramo']}"], repo_dir
     )
@@ -433,6 +444,7 @@ def _api(metodo: str, percorso: str, **kw) -> dict:
         "Lavoro alla pull request…",
         "Preparo la proposta di modifica…",
     ],
+    avanzamento="Preparo la pull request…",
 )
 async def github_crea_pull_request(
     repo: str = "",
@@ -468,6 +480,7 @@ async def github_crea_pull_request(
         )
         if attesa is not None:
             return attesa
+    avanza("Apro la pull request su GitHub")
     pr = await asyncio.to_thread(
         _api,
         "POST",

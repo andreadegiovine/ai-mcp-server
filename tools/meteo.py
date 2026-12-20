@@ -3,6 +3,8 @@
 import asyncio
 from datetime import date
 
+from mcp.server.fastmcp import Context
+
 from nucleo.configurazione import TZ_NAME, env_str
 from nucleo.rete import HTTP
 from nucleo.server import UserError, tool
@@ -105,9 +107,14 @@ def _meteo(lat: float, lon: float, giorni: int) -> dict:
         "Consulto il meteo…",
         "Vedo com'è il tempo…",
     ],
+    avanzamento="Consulto il meteo…",
 )
 async def meteo(
-    localita: str | None = None, latitudine: float | None = None, longitudine: float | None = None, giorni: int = 3
+    localita: str | None = None,
+    latitudine: float | None = None,
+    longitudine: float | None = None,
+    giorni: int = 3,
+    ctx: Context | None = None,
 ) -> str:
     giorni = max(1, min(int(giorni or 3), 16))
     nome = ""

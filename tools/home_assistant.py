@@ -20,6 +20,7 @@ from urllib3.util.retry import Retry
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect as ws_connect
 
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import DATA_DIR, TZ, env_bool, env_int, env_lista, env_str, logger
 from nucleo.invii import chiedi_conferma, prendi_attesa
 from nucleo.manutenzione import scrivi_registro
@@ -716,8 +717,11 @@ def _formatta_statistiche(entity_id: str, descrizione: str, periodo: str, stats:
         "Scarico lo storico…",
         "Rileggo le misurazioni precedenti…",
     ],
+    avanzamento="Preparo lo storico…",
 )
-async def hass_storico(entity_id: str, ore: float = 24, inizio: str = "", fine: str = "") -> str:
+async def hass_storico(
+    entity_id: str, ore: float = 24, inizio: str = "", fine: str = "", ctx: Context | None = None
+) -> str:
     h = client_hass()
     entity_id = entity_id.strip()
     valida_entity(entity_id)
@@ -725,12 +729,15 @@ async def hass_storico(entity_id: str, ore: float = 24, inizio: str = "", fine: 
     durata = a - da
     nota = ""
     if durata <= timedelta(days=HASS_STORICO_DETTAGLIO_GIORNI):
+        avanza("Leggo lo storico di Home Assistant")
         dati = await asyncio.to_thread(h.storico, entity_id, da, a)
         if dati:
+            avanza(f"Riassumo {_numero(len(dati))} valori")
             unita = await asyncio.to_thread(_unita, h, entity_id, dati)
             return _formatta_dettaglio(entity_id, descrizione, dati, unita)
         nota = "Nessun dato nello storico dettagliato (il recorder di solito conserva 10 giorni): uso le statistiche.\n"
     periodo = "hour" if durata <= timedelta(days=2) else "day" if durata <= timedelta(days=62) else "month"
+    avanza("Leggo le statistiche a lungo termine")
     stats = await asyncio.to_thread(h.statistiche, entity_id, da, a, periodo)
     if not stats:
         return (
@@ -740,6 +747,10 @@ async def hass_storico(entity_id: str, ore: float = 24, inizio: str = "", fine: 
         )
     unita = await asyncio.to_thread(_unita, h, entity_id, [])
     return nota + _formatta_statistiche(entity_id, descrizione, periodo, stats, unita)
+
+
+def _numero(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
 
 
 @tool(

@@ -127,9 +127,16 @@ def _formatta_evento(ev: dict, cal: str) -> str:
         "Consulto il calendario…",
         "Controllo cosa è in programma…",
     ],
+    avanzamento="Consulto il calendario…",
 )
 async def calendario_eventi(
-    da: str = "", a: str = "", giorni: int = 7, cerca: str = "", calendario: str = "", elenca_calendari: bool = False
+    da: str = "",
+    a: str = "",
+    giorni: int = 7,
+    cerca: str = "",
+    calendario: str = "",
+    elenca_calendari: bool = False,
+    ctx: Context | None = None,
 ) -> str:
     if elenca_calendari:
         return await _elenco_calendari()

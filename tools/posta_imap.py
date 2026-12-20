@@ -9,6 +9,9 @@ from email.utils import parseaddr, parsedate_to_datetime
 from html import unescape
 from typing import Literal
 
+from mcp.server.fastmcp import Context
+
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool, env_int, env_str
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import fmt_dt, tronca
@@ -92,10 +95,12 @@ def _testo(msg: email.message.EmailMessage) -> tuple[str, list[str]]:
 
 
 def _esegui(azione: str, cerca: str, id_msg: str, solo_non_lette: bool, numero: int, cartella: str) -> str:
+    avanza("Mi collego alla casella")
     conn = _connetti()
     try:
         _apri(conn, cartella)
         if azione == "leggi":
+            avanza("Scarico il messaggio")
             if not id_msg.strip().isdigit():
                 raise UserError("Indica l'id del messaggio (dall'elenco).")
             esito, dati = conn.uid("FETCH", id_msg.strip().encode(), "(BODY.PEEK[])")
@@ -114,6 +119,7 @@ def _esegui(azione: str, cerca: str, id_msg: str, solo_non_lette: bool, numero: 
                 righe.append(f"Allegati: {', '.join(allegati)}")
             return "\n".join(righe) + f"\n\n{_AVVISO}\n{tronca(testo, POSTA_MAX_CARATTERI) or '(nessun testo)'}"
         criteri: list = ["UNSEEN"] if solo_non_lette else ["ALL"]
+        avanza("Cerco i messaggi")
         if cerca.strip():
             conn.literal = cerca.strip()[:100].encode()
             esito, dati = conn.uid("SEARCH", "CHARSET", "UTF-8", *criteri, "TEXT")
@@ -123,6 +129,7 @@ def _esegui(azione: str, cerca: str, id_msg: str, solo_non_lette: bool, numero: 
             raise UserError("Ricerca nella casella non riuscita.")
         uids = (dati[0] or b"").split()
         totale = len(uids)
+        avanza(f"Leggo le intestazioni di {min(len(uids), max(1, min(numero, 50)))} email")
         messaggi = _intestazioni(conn, uids[-max(1, min(numero, 50)) :])
     finally:
         try:
@@ -157,6 +164,7 @@ def _esegui(azione: str, cerca: str, id_msg: str, solo_non_lette: bool, numero: 
         "Leggo la mail…",
         "Cerco tra le email…",
     ],
+    avanzamento="Apro la posta…",
 )
 async def posta(
     azione: Literal["elenca", "cerca", "leggi"] = "elenca",
@@ -165,6 +173,7 @@ async def posta(
     solo_non_lette: bool = False,
     numero: int = 10,
     cartella: str = "INBOX",
+    ctx: Context | None = None,
 ) -> str:
     if azione == "cerca" and not cerca.strip():
         raise UserError("Indica cosa cercare.")

@@ -8,6 +8,7 @@ import traceback
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
+from nucleo.avanzamento import segui_avanzamento
 from nucleo.configurazione import (
     DISABLED_TOOLS,
     ENABLE_ELICITATION,
@@ -37,11 +38,12 @@ mcp = FastMCP(
     host=MCP_HOST,
     port=MCP_PORT,
     streamable_http_path="/",
-    # Con elicitation (default) servono sessione e risposte in streaming, perché il server deve poter
-    # inviare una richiesta al client durante l'esecuzione di un tool. Con ENABLE_ELICITATION=false
-    # ogni richiesta è autonoma e la risposta è un JSON semplice (modalità più conservativa).
+    # Con elicitation (default) serve la sessione, perché il server deve poter inviare una richiesta al client
+    # durante l'esecuzione di un tool. Con ENABLE_ELICITATION=false ogni richiesta è autonoma. In entrambi i casi
+    # la risposta è in streaming (SSE): ci viaggiano le notifiche di avanzamento dei tool lunghi, che con una
+    # risposta JSON semplice andrebbero perse.
     stateless_http=not ENABLE_ELICITATION,
-    json_response=not ENABLE_ELICITATION,
+    json_response=False,
 )
 
 REGISTERED_TOOLS: list[str] = []
@@ -66,20 +68,34 @@ def tool(
     read_only: bool | None = None,
     destructive: bool | None = None,
     annunci: list[str] | None = None,
+    avanzamento: str | None = None,
 ):
     """Registra un tool MCP con gestione uniforme degli errori e feature-flag.
 
     'annunci' è l'array di frasi brevi da pronunciare da un client vocale prima dell'uso del tool:
     viene esposto al client nel campo standard 'meta' della definizione del tool, sotto la chiave
     'announcements'. Un client che non lo legge lo ignora; il server non lo usa per nulla.
+
+    'avanzamento' segna un tool che può durare più di qualche secondo: è il messaggio iniziale delle notifiche
+    di avanzamento (vedi nucleo/avanzamento.py), inviate se il client le chiede. Il tool deve avere il
+    parametro 'ctx: Context', che l'SDK esclude dallo schema. Non è esposto al client.
     """
 
     def deco(fn):
+        if avanzamento and "ctx" not in inspect.signature(fn).parameters:
+            raise TypeError(f"Il tool '{name}' ha 'avanzamento' ma non il parametro ctx: Context")
+
+        async def esegui(args, kwargs):
+            if not avanzamento:
+                return await fn(*args, **kwargs)
+            async with segui_avanzamento(kwargs.get("ctx"), avanzamento):
+                return await fn(*args, **kwargs)
+
         @functools.wraps(fn)
         async def wrapper(*args, **kwargs):
             t0 = time.monotonic()
             try:
-                return await fn(*args, **kwargs)
+                return await esegui(args, kwargs)
             except UserError as e:
                 logger.info(f"[{name}] {e}")
                 return f"{e}"

@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 from mcp.server.fastmcp import Context
 
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import DATA_DIR, ELICITATION_TIMEOUT, env_int, logger
 from nucleo.manutenzione import scrivi_registro
 from nucleo.rete import controlla_url, http_get
@@ -66,6 +67,7 @@ async def conferma_interattiva(ctx: Context | None, messaggio: str) -> bool | No
     from pydantic import Field, create_model
 
     modello = create_model("Conferma", conferma=(bool, Field(title="Confermi l'invio?")))
+    avanza("Attendo la conferma dell'utente")
     try:
         esito = await asyncio.wait_for(ctx.elicit(messaggio, modello), ELICITATION_TIMEOUT)
     except TimeoutError:

@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlparse
 from mcp.server.fastmcp import Context
 from mcp.types import TextContent
 
+from nucleo.avanzamento import avanza
 from nucleo.browser import BROWSER, PLAYWRIGHT_DISPONIBILE, accetta_cookie, e_url_workspace, url_o_file
 from nucleo.configurazione import env_int
 from nucleo.link_file import nota_link
@@ -44,12 +45,20 @@ DOWNLOAD_MAX_MB = env_int("DOWNLOAD_MAX_MB", 200)
 _cache_pagine: dict[str, tuple[float, str]] = {}
 
 
+def _dove(url: str) -> str:
+    """Dove si trova la pagina, per i messaggi di avanzamento: solo il nome del sito, mai percorso o parametri."""
+    host = urlparse(url).hostname or ""
+    return "un file della conversazione" if e_url_workspace(url) else host
+
+
 def _testo_da_pdf(dati: bytes) -> str:
     if PdfReader is None:
         raise UserError("pypdf non installato: impossibile leggere PDF")
     reader = PdfReader(io.BytesIO(dati))
     parti = []
-    for i, p in enumerate(reader.pages[:200], 1):
+    pagine = reader.pages[:200]
+    for i, p in enumerate(pagine, 1):
+        avanza(f"Leggo il PDF: pagina {i} di {len(pagine)}", i, len(pagine))
         with contextlib.suppress(Exception):
             t = (p.extract_text() or "").strip()
             if t:
@@ -88,23 +97,28 @@ async def _scarica_pagina(url: str, base: Path | None = None) -> str:
         testo = await asyncio.to_thread(_testo_da_pdf, await asyncio.to_thread(p.read_bytes))
         return f"Documento PDF: {relativo(p, base)}\n\n{testo or '(nessun testo estraibile, forse PDF scansionato)'}"
     if not is_pdf and not locale:
+        avanza(f"Controllo la pagina su {urlparse(url).hostname}")
         with contextlib.suppress(Exception):
             h = await asyncio.to_thread(lambda: richiesta_sicura("HEAD", url, timeout=8, allow_redirects=False))
             is_pdf = "application/pdf" in h.headers.get("content-type", "")
 
     if is_pdf:
-        dati, _, finale = await asyncio.to_thread(http_get, url, max_bytes=40 * 1024 * 1024, timeout=40)
+        dati, _, finale = await asyncio.to_thread(
+            http_get, url, max_bytes=40 * 1024 * 1024, timeout=40, avanzamento="Scarico il PDF"
+        )
         testo = await asyncio.to_thread(_testo_da_pdf, dati)
         completo = f"Documento PDF: {finale}\n\n{testo or '(nessun testo estraibile, forse PDF scansionato)'}"
     else:
         if not PLAYWRIGHT_DISPONIBILE:
             if locale:
                 raise UserError("Playwright non disponibile: per i file locali usa file_leggi o leggi_documento.")
-            dati, _, finale = await asyncio.to_thread(http_get, url)
+            dati, _, finale = await asyncio.to_thread(http_get, url, avanzamento="Scarico la pagina")
             html, titolo, immagini = dati.decode("utf-8", "ignore"), "", []
         else:
             async with BROWSER.pagina(base=base) as page:
+                avanza(f"Apro la pagina su {_dove(url)}")
                 resp = await page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                avanza("Attendo il caricamento della pagina")
                 with contextlib.suppress(Exception):
                     await page.wait_for_load_state("networkidle", timeout=5000)
                 await accetta_cookie(page)
@@ -128,6 +142,7 @@ async def _scarica_pagina(url: str, base: Path | None = None) -> str:
                 )
                 fallback = await page.evaluate("() => document.body ? document.body.innerText : ''")
         testo = None
+        avanza("Estraggo il testo")
         if trafilatura is not None:
             testo = await asyncio.to_thread(
                 trafilatura.extract,
@@ -179,8 +194,11 @@ async def _scarica_pagina(url: str, base: Path | None = None) -> str:
         "Consulto la fonte…",
         "Consulto la pagina…",
     ],
+    avanzamento="Apro la pagina…",
 )
-async def leggi_pagina_web(url: str, parte: int = 1, id_conversazione: IdConversazioneFacoltativo = None) -> str:
+async def leggi_pagina_web(
+    url: str, parte: int = 1, id_conversazione: IdConversazioneFacoltativo = None, ctx: Context | None = None
+) -> str:
     base = cartella_lavoro(id_conversazione) if id_conversazione else None
     url = await asyncio.to_thread(url_o_file, url, base)
     completo = await _scarica_pagina(url, base)
@@ -213,6 +231,7 @@ async def leggi_pagina_web(url: str, parte: int = 1, id_conversazione: IdConvers
         "Preparo l'immagine della pagina…",
         "Catturo l'immagine della pagina…",
     ],
+    avanzamento="Apro la pagina…",
 )
 async def screenshot_pagina(
     url: str, pagina_intera: bool = False, id_conversazione: IdConversazione = None, ctx: Context | None = None
@@ -222,10 +241,13 @@ async def screenshot_pagina(
         raise UserError("Playwright non disponibile.")
     url = await asyncio.to_thread(url_o_file, url, base)
     async with BROWSER.pagina(blocca_media=False, base=base) as page:
+        avanza(f"Apro la pagina su {_dove(url)}")
         await page.goto(url, wait_until="domcontentloaded", timeout=25000)
+        avanza("Attendo il caricamento della pagina")
         with contextlib.suppress(Exception):
             await page.wait_for_load_state("networkidle", timeout=6000)
         await accetta_cookie(page)
+        avanza("Scatto lo screenshot")
         titolo = await page.title()
         if pagina_intera:
             altezza = min(await page.evaluate("() => document.body.scrollHeight"), 8000)
@@ -263,6 +285,7 @@ async def screenshot_pagina(
         "Scarico il documento…",
         "Recupero il file…",
     ],
+    avanzamento="Avvio del download…",
 )
 async def scarica_file(
     url: str, percorso_destinazione: str = "", id_conversazione: IdConversazione = None, ctx: Context | None = None
@@ -277,7 +300,12 @@ async def scarica_file(
     tmp = dest.with_name(dest.name + ".part")
     try:
         _, headers, finale = await asyncio.to_thread(
-            http_get, url, max_bytes=DOWNLOAD_MAX_MB * 1024 * 1024, timeout=60, verso_file=tmp
+            http_get,
+            url,
+            max_bytes=DOWNLOAD_MAX_MB * 1024 * 1024,
+            timeout=60,
+            verso_file=tmp,
+            avanzamento="Scarico",
         )
         os.replace(tmp, dest)
     finally:

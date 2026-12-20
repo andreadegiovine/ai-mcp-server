@@ -44,6 +44,7 @@ import tools.ambienti as t_amb
 PRIMA = ["autenticazione"]
 IN_SESSIONE = [
     "generali",
+    "avanzamento",
     "domande_chat",
     "rubrica_email_whatsapp",
     "web",

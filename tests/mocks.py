@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from starlette.applications import Starlette
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
@@ -397,6 +397,20 @@ async def big(req):
     return Response(b"x" * 1000, media_type="application/octet-stream")
 
 
+async def lento(req):
+    """File da 3 MB inviato in 3 secondi, con la dimensione dichiarata: per l'avanzamento dei download."""
+    import asyncio
+
+    async def blocchi():
+        for _ in range(12):
+            await asyncio.sleep(0.25)
+            yield b"x" * 256 * 1024
+
+    return StreamingResponse(
+        blocchi(), media_type="application/octet-stream", headers={"content-length": str(12 * 256 * 1024)}
+    )
+
+
 async def redirect_locale(req):
     return Response(status_code=302, headers={"location": "http://169.254.169.254/latest/meta-data"})
 
@@ -619,6 +633,7 @@ web_app = Starlette(
         Route("/img/pasta.png", img),
         Route("/doc.pdf", pdf),
         Route("/file.bin", big),
+        Route("/lento.bin", lento),
         Route("/redirect-locale", redirect_locale),
         Route("/geo", geo),
         Route("/forecast", forecast),

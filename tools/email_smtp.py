@@ -8,6 +8,7 @@ from email.utils import formataddr, formatdate, make_msgid
 
 from mcp.server.fastmcp import Context
 
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool, env_int, env_str
 from nucleo.invii import (
     ALLEGATI_MAX_MB,
@@ -43,11 +44,13 @@ def _invia_email_sync(dati: dict) -> None:
     msg["Message-ID"] = make_msgid()
     msg.set_content(dati["testo"])
     residuo = ALLEGATI_MAX_MB * 1024 * 1024
-    for sorgente in dati["allegati"]:
+    for i, sorgente in enumerate(dati["allegati"], 1):
+        avanza(f"Preparo l'allegato {i} di {len(dati['allegati'])}", i, len(dati["allegati"]))
         contenuto, nome, mime = carica_allegato(sorgente, residuo)
         residuo -= len(contenuto)
         principale, _, secondario = mime.partition("/")
         msg.add_attachment(contenuto, maintype=principale, subtype=secondario or "octet-stream", filename=nome)
+    avanza("Mi collego al server di posta")
     try:
         if SMTP_PORT == 465:
             server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30, context=ssl.create_default_context())
@@ -58,6 +61,7 @@ def _invia_email_sync(dati: dict) -> None:
         with server:
             if SMTP_USER:
                 server.login(SMTP_USER, SMTP_PASSWORD)
+            avanza("Invio dell'email")
             server.send_message(msg)
     except smtplib.SMTPAuthenticationError:
         raise UserError(
@@ -93,6 +97,7 @@ def _invia_email_sync(dati: dict) -> None:
         "Scrivo l'email…",
         "Scrivo il contenuto dell'email…",
     ],
+    avanzamento="Preparo l'email…",
 )
 async def invia_email(
     destinatario: str = "io",

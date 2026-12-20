@@ -10,6 +10,9 @@ import re
 import shlex
 from typing import Literal
 
+from mcp.server.fastmcp import Context
+
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_str
 from nucleo.sandbox import esegui_comando
 from nucleo.server import UserError, tool
@@ -91,9 +94,13 @@ echo "Per un ambiente isolato: uv venv -p $V .venv && . .venv/bin/activate && uv
         "Preparo l'ambiente…",
         "Installo quello che serve…",
     ],
+    avanzamento="Avvio dell'installazione…",
 )
 async def ambiente_installa(
-    strumento: Literal["node", "python", "go"], versione: str = "", id_conversazione: IdConversazione = None
+    strumento: Literal["node", "python", "go"],
+    versione: str = "",
+    id_conversazione: IdConversazione = None,
+    ctx: Context | None = None,
 ) -> str:
     versione = versione.strip()
     if not _RE_VERSIONE.match(versione):
@@ -101,6 +108,7 @@ async def ambiente_installa(
     modello, url = {"node": (_NODE, NODE_DIST_URL), "go": (_GO, GO_URL), "python": (_PYTHON, UV_URL)}[strumento]
     script = "set -euo pipefail\n" + _ARCH + modello.format(versione=shlex.quote(versione), url=url)
     base = cartella_lavoro(id_conversazione)
+    avanza(f"Scarico e installo {strumento} {versione}".rstrip())
     codice, uscita, durata = await esegui_comando(script, base, INSTALLAZIONE_TIMEOUT, base)
     if codice != 0:
         raise UserError(f"Installazione di {strumento} non riuscita (codice {codice}):\n{tronca(uscita.strip(), 2000)}")

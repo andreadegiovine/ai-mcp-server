@@ -8,6 +8,7 @@ from urllib.parse import quote
 import requests
 from mcp.server.fastmcp import Context
 
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool, env_str
 from nucleo.invii import (
     ALLEGATI_MAX_MB,
@@ -55,9 +56,11 @@ def _invia_whatsapp_sync(dati: dict) -> None:
     numero, testo, immagini = dati["numero"], dati["testo"], dati["immagini"]
     chat = numero.lstrip("+") + "@c.us"
     if testo:
+        avanza("Invio del messaggio WhatsApp")
         _openwa_invia("send-text", {"chatId": chat, "text": testo})
     residuo = ALLEGATI_MAX_MB * 1024 * 1024
-    for sorgente in immagini:
+    for i, sorgente in enumerate(immagini, 1):
+        avanza(f"Invio l'immagine {i} di {len(immagini)}", i, len(immagini))
         contenuto, nome, mime = carica_allegato(sorgente, residuo)
         residuo -= len(contenuto)
         if not mime.startswith("image/"):
@@ -97,6 +100,7 @@ def _invia_whatsapp_sync(dati: dict) -> None:
         "Scrivo il messaggio…",
         "Preparo l'invio del messaggio…",
     ],
+    avanzamento="Preparo il messaggio WhatsApp…",
 )
 async def invia_whatsapp(
     destinatario: str = "io",

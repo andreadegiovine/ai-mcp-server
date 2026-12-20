@@ -14,6 +14,8 @@ from mcp.types import ImageContent
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from nucleo.avanzamento import attivo as avanzamento_attivo
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool
 from nucleo.server import UserError
 
@@ -160,6 +162,10 @@ def richiesta_sicura(metodo: str, url: str, **kwargs) -> requests.Response:
         return sessione.request(metodo, url, **kwargs)
 
 
+def _mb(byte: int) -> str:
+    return f"{byte / 1024 / 1024:.1f}".replace(".", ",")
+
+
 def http_get(
     url: str,
     *,
@@ -167,8 +173,12 @@ def http_get(
     timeout: float = 15,
     headers: dict | None = None,
     verso_file: Path | None = None,
+    avanzamento: str = "",
 ) -> tuple[bytes, dict, str]:
-    """GET con controllo SSRF su ogni redirect e limite di dimensione."""
+    """
+    GET con controllo SSRF su ogni redirect e limite di dimensione. Con 'avanzamento' (es. "Scarico il PDF")
+    segnala i byte ricevuti al client che segue l'avanzamento: «Scarico il PDF da example.com: 3,1 di 12 MB».
+    """
     for _ in range(6):
         url = controlla_url(url)
         r = richiesta_sicura("GET", url, headers=headers, timeout=timeout, stream=True, allow_redirects=False)
@@ -187,12 +197,18 @@ def http_get(
             letti = 0
             buf = io.BytesIO()
             fh = open(verso_file, "wb") if verso_file else None
+            segui = avanzamento and avanzamento_attivo()
+            if segui:
+                avanza(f"{avanzamento} da {urlparse(url).hostname}", 0, dichiarati or None)
             try:
                 for chunk in r.iter_content(64 * 1024):
                     letti += len(chunk)
                     if letti > max_bytes:
                         raise UserError(f"File troppo grande (limite {max_bytes / 1e6:.0f} MB)")
                     (fh or buf).write(chunk)
+                    if segui:
+                        quanto = f"{_mb(letti)} di {_mb(dichiarati)} MB" if dichiarati else f"{_mb(letti)} MB"
+                        avanza(f"{avanzamento} da {urlparse(url).hostname}: {quanto}", letti, dichiarati or None)
             finally:
                 if fh:
                     fh.close()

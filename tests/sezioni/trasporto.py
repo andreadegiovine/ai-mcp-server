@@ -35,6 +35,23 @@ async def esegui(k):
             check("ENABLE_ELICITATION=false: server stateless funzionante", n_tool == len(tools), n_tool)
             t = testo(await s4.call_tool("calcola", {"espressione": "6*7"}))
             check("ENABLE_ELICITATION=false: tool normali", t.endswith("= 42"), t)
+            ricevute = []
+
+            async def cb(progress, total, message):
+                ricevute.append(message)
+
+            t = testo(
+                await s4.call_tool(
+                    "terminale_esegui",
+                    {"comando": "sleep 2; echo fatto", "id_conversazione": "trasp"},
+                    progress_callback=cb,
+                )
+            )
+            check(
+                "ENABLE_ELICITATION=false: risposta in streaming con l'avanzamento",
+                "fatto" in t and ricevute == ["Avvio del comando…", "Comando in esecuzione"],
+                (t, ricevute),
+            )
             n_prima = len(risposte)
             t = testo(
                 await asyncio.wait_for(s4.call_tool("chiedi_all_utente", {"domanda": "Quale?", "opzioni": "A|B"}), 10)

@@ -2,6 +2,9 @@
 
 import asyncio
 
+from mcp.server.fastmcp import Context
+
+from nucleo.avanzamento import avanza
 from nucleo.server import FUNZIONALITA, tool
 from nucleo.utilita import GIORNI, MESI, now
 
@@ -98,8 +101,9 @@ async def _casa() -> str | None:
         "Raccolgo le informazioni di oggi…",
         "Faccio il punto della giornata…",
     ],
+    avanzamento="Preparo il riepilogo…",
 )
-async def riepilogo_giornata() -> str:
+async def riepilogo_giornata(ctx: Context | None = None) -> str:
     adesso = now()
     sezioni = [
         ("Meteo", _meteo()),
@@ -107,7 +111,22 @@ async def riepilogo_giornata() -> str:
         ("Timer e sveglie", _timer()),
         ("Casa", _casa()),
     ]
-    risultati = await asyncio.gather(*(c for _, c in sezioni), return_exceptions=True)
+    pronte: list[str] = []
+
+    async def segui(titolo: str, coro):
+        """Le parti si raccolgono in parallelo: l'avanzamento conta quelle pronte."""
+        try:
+            return await coro
+        finally:
+            pronte.append(titolo.split()[0].lower())
+            avanza(
+                f"Raccolgo le informazioni: {len(pronte)} di {len(sezioni)} ({', '.join(pronte)})",
+                len(pronte),
+                len(sezioni),
+            )
+
+    avanza(f"Raccolgo le informazioni: 0 di {len(sezioni)}", 0, len(sezioni))
+    risultati = await asyncio.gather(*(segui(t, c) for t, c in sezioni), return_exceptions=True)
     righe = [f"Oggi è {GIORNI[adesso.weekday()]} {adesso.day} {MESI[adesso.month - 1]}, ore {adesso:%H:%M}."]
     for (titolo, _), r in zip(sezioni, risultati, strict=True):
         if r is None:

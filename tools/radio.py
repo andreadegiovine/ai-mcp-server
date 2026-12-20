@@ -4,8 +4,10 @@ import asyncio
 from typing import Literal
 
 import httpx
+from mcp.server.fastmcp import Context
 
 from nucleo import echo_bridge
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool, env_str
 from nucleo.rete import url_consentito
 from nucleo.server import FUNZIONALITA, UserError, tool
@@ -56,8 +58,11 @@ def _descr(s: dict) -> str:
         "Accendo la radio…",
         "Cerco la stazione…",
     ],
+    avanzamento="Preparo la radio…",
 )
-async def radio(azione: Literal["ascolta", "cerca", "stop"] = "ascolta", nome: str = "", echo: str = "") -> str:
+async def radio(
+    azione: Literal["ascolta", "cerca", "stop"] = "ascolta", nome: str = "", echo: str = "", ctx: Context | None = None
+) -> str:
     from tools.annunci import risolvi_destinazione
     from tools.musica import LETTORE
 
@@ -73,6 +78,7 @@ async def radio(azione: Literal["ascolta", "cerca", "stop"] = "ascolta", nome: s
         return "Radio spenta."
     if not nome.strip():
         raise UserError("Indica il nome della stazione.")
+    avanza("Cerco la stazione")
     stazioni = await cerca_stazioni(nome.strip())
     if not stazioni:
         raise UserError(f"Nessuna stazione trovata per '{nome}'.")
@@ -83,6 +89,7 @@ async def radio(azione: Literal["ascolta", "cerca", "stop"] = "ascolta", nome: s
         if not url.startswith(("http://", "https://")) or not (await asyncio.to_thread(url_consentito, url))[0]:
             continue
         LETTORE.attivo = False  # ferma l'avanzamento della coda musicale, se c'era
+        avanza("Avvio la radio sull'Echo")
         try:
             r = await echo_bridge.richiesta(
                 "/api/music",

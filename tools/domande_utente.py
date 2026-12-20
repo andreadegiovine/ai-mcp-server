@@ -6,6 +6,7 @@ from typing import Any
 
 from mcp.server.fastmcp import Context
 
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import ELICITATION_TIMEOUT, ENABLE_ELICITATION, logger
 from nucleo.server import UserError, client_supporta_moduli, tool
 from nucleo.utilita import fmt_durata
@@ -105,6 +106,7 @@ def _testo_domanda(domanda: str, opzioni: list[str], libera: bool, multipla: boo
         "Mi serve un'informazione da te…",
         "Ti chiedo un'informazione…",
     ],
+    avanzamento="Preparo la domanda…",
 )
 async def chiedi_all_utente(
     domanda: str,
@@ -121,6 +123,7 @@ async def chiedi_all_utente(
 
     # Modulo interattivo (elicitation MCP), solo se abilitato e supportato dal client
     if client_supporta_moduli(ctx):
+        avanza("Attendo la risposta dell'utente")
         try:
             esito = await asyncio.wait_for(
                 ctx.elicit(domanda, _modulo_domanda(voci, libera, scelta_multipla)), ELICITATION_TIMEOUT

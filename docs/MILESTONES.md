@@ -6,6 +6,25 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-20 · Avanzamento dal vivo dei tool lunghi
+
+### Problemi trovati
+- i tool lunghi (ricerche, download, comandi, documenti, Home Assistant, posta...) non davano segni di vita fino alla risposta: in Open WebUI la riga di stato restava ferma
+- con `ENABLE_ELICITATION=false` le risposte erano JSON semplice (`json_response=True`): eventuali notifiche durante l'esecuzione di un tool sarebbero andate perse
+
+### Attività svolte
+- ✅ `nucleo/avanzamento.py`: notifiche MCP `notifications/progress` con messaggio iniziale (progress=0), passi con `avanza()` anche dai thread, al massimo una al secondo, tempo trascorso ogni 10 secondi senza passi nuovi, progress sempre crescente, total solo se noto, messaggi brevi e senza segreti, errori di invio ignorati
+- ✅ decoratore `@tool(..., avanzamento="…")` e parametro `ctx` in 25 tool: ricerca, pagine web, screenshot, download, navigazione, immagini, file e documenti (pagine, OCR, LibreOffice), ricerca nei file, terminale e Python, ambienti, GitHub (clone, push, pull request), storico di Home Assistant, riepilogo, meteo, calendario, posta, musica, radio, domande all'utente, email, WhatsApp; anche le attese di conferma lo segnalano
+- ✅ risposte sempre in streaming (SSE), anche con `ENABLE_ELICITATION=false` (che resta senza sessione)
+- ✅ nomi, descrizioni, schemi, annotazioni e `meta` invariati, verificati da un test contro l'istantanea `tests/dati/strumenti.json`
+- ✅ test con un client MCP che passa `progress_callback` (download, comando lungo, regole di frequenza e attesa, errori di invio, server senza sessione); README: sezione «Avanzamento dal vivo» (413 controlli)
+
+### Decisioni prese
+- l'ultimo passo di un'operazione che finisce entro un secondo dal precedente non viene inviato: la risposta del tool arriva subito dopo
+- nei messaggi solo frasi fisse, numeri, nomi di file e nomi dei siti: mai query, output, testi scritti o URL completi
+
+---
+
 ## 2026-12-18 · File della conversazione nel browser e link aperti dal browser
 
 ### Problemi trovati

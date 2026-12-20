@@ -8,6 +8,9 @@ import xml.etree.ElementTree as ET
 from typing import Literal
 from urllib.parse import parse_qs, quote_plus, urlparse
 
+from mcp.server.fastmcp import Context
+
+from nucleo.avanzamento import avanza
 from nucleo.browser import BROWSER, PLAYWRIGHT_DISPONIBILE, accetta_cookie
 from nucleo.configurazione import logger
 from nucleo.rete import http_get
@@ -161,12 +164,14 @@ def _cerca_ddg(query: str, n: int) -> list[dict]:
         "Controllo le ultime notizie…",
         "Cerco risultati online…",
     ],
+    avanzamento="Avvio della ricerca…",
 )
 async def cerca_online(
     query: str,
     tipo: Literal["web", "notizie", "immagini"] = "web",
     num_risultati: int = 0,
     mostra_anteprime: bool = True,
+    ctx: Context | None = None,
 ) -> str | list:
     query = (query or "").strip()
     if not query:
@@ -185,7 +190,8 @@ async def cerca_online(
     motori.append(("DuckDuckGo", lambda: asyncio.to_thread(_cerca_ddg, query, n)))
     if PLAYWRIGHT_DISPONIBILE:
         motori.append(("Bing", lambda: _cerca_bing(query)))
-    for nome, fn in motori:
+    for i, (nome, fn) in enumerate(motori):
+        avanza(f"Cerco con {nome}" if i == 0 else f"{motori[i - 1][0]} senza risultati, provo con {nome}")
         try:
             risultati = _filtra_risultati(await asyncio.wait_for(fn(), timeout=35), n)
             if risultati:
@@ -203,6 +209,7 @@ async def cerca_online(
 async def _cerca_notizie(argomento: str, num_risultati: int) -> str:
     n = max(1, min(int(num_risultati or 8), 25))
     url = f"{GOOGLE_NEWS_RSS}?q={quote_plus(argomento)}&hl=it&gl=IT&ceid=IT:it"
+    avanza("Cerco le notizie su Google News")
     try:
         dati, _, _ = await asyncio.to_thread(http_get, url, max_bytes=5_000_000)
         root = ET.fromstring(dati)
@@ -225,6 +232,7 @@ async def _cerca_notizie(argomento: str, num_risultati: int) -> str:
     except Exception as e:
         logger.warning(f"Google News fallito: {e}")
     if DDGS is not None:
+        avanza("Google News senza risultati, provo con DuckDuckGo")
         res = await asyncio.to_thread(lambda: DDGS().news(argomento, region="it-it", max_results=n))
         righe = [
             f"{i}. {r.get('title')}\n   Fonte: {r.get('source')} · {r.get('date')}\n   {r.get('url')}"

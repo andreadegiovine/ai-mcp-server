@@ -16,6 +16,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import DATA_DIR, env_int, env_str, logger
 from nucleo.server import UserError
 from nucleo.workspace import env_sicuro
@@ -200,7 +201,9 @@ def _pdf_testo(p: Path) -> str:
             raise UserError("Il PDF è protetto da password o cifrato in un formato non supportato.")
     pagine: list[str] = []
     vuote: list[int] = []
+    totale = len(reader.pages)
     for i, pagina in enumerate(reader.pages, 1):
+        avanza(f"Leggo {p.name}: pagina {i} di {totale}", i, totale)
         try:
             t = (pagina.extract_text() or "").strip()
         except Exception:
@@ -211,7 +214,7 @@ def _pdf_testo(p: Path) -> str:
     note = ""
     if vuote and len(vuote) >= max(1, len(pagine) // 2):
         if shutil.which("tesseract"):
-            ocr = _pdf_ocr(p, vuote[:OCR_MAX_PAGINE])
+            ocr = _pdf_ocr(p, vuote[:OCR_MAX_PAGINE], len(pagine))
             for i, t in ocr.items():
                 pagine[i - 1] = f"[testo riconosciuto con OCR]\n{t}" if t else pagine[i - 1]
             if len(vuote) > OCR_MAX_PAGINE:
@@ -225,10 +228,13 @@ def _pdf_testo(p: Path) -> str:
     return f"{len(pagine)} pagine\n\n{corpo}{note}".strip()
 
 
-def _pdf_ocr(p: Path, numeri: list[int]) -> dict[int, str]:
+def _pdf_ocr(p: Path, numeri: list[int], gia_lette: int = 0) -> dict[int, str]:
+    """Testo delle pagine indicate con l'OCR. 'gia_lette': pagine già lette, per un avanzamento che continua."""
     risultati: dict[int, str] = {}
     with tempfile.TemporaryDirectory(prefix="ocr-") as tmp:
-        for n in numeri:
+        for k, n in enumerate(numeri, 1):
+            totale = gia_lette + len(numeri)
+            avanza(f"OCR di {p.name}: pagina {k} di {len(numeri)}", gia_lette + k, totale)
             immagine = Path(tmp) / f"p{n}.png"
             try:
                 import pypdfium2 as pdfium
@@ -507,6 +513,7 @@ def _eml_testo(p: Path) -> str:
 
 
 def _immagine_testo(p: Path) -> str:
+    avanza(f"Riconosco il testo di {p.name} (OCR)")
     if not shutil.which("tesseract"):
         raise UserError(
             "È un'immagine: usa vedi_immagine per guardarla. Per estrarne il testo con l'OCR, "
@@ -558,6 +565,7 @@ def _office_vecchio_testo(p: Path) -> str:
         )
     profilo = DATA_DIR / ".libreoffice"
     profilo.mkdir(parents=True, exist_ok=True)
+    avanza(f"Converto {p.name} con LibreOffice")
     # un solo LibreOffice alla volta: due istanze con lo stesso profilo si bloccano a vicenda
     with _LOCK_LIBREOFFICE, tempfile.TemporaryDirectory(prefix="conv-") as tmp:
         try:
@@ -609,6 +617,7 @@ def estrai_testo_documento(p: Path, tipo: str) -> str:
         return _cache_documenti[chiave]
     if tipo in ("docx", "xlsx", "pptx", "odf", "epub") and not zipfile.is_zipfile(p):
         raise UserError(f"File {NOMI_TIPI[tipo]} danneggiato o non valido: {p.name} non ha la struttura attesa.")
+    avanza(f"Analizzo {p.name}")
     try:
         testo = _ESTRATTORI[tipo](p)
     except UserError:

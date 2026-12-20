@@ -4,6 +4,9 @@ import asyncio
 import contextlib
 import re
 
+from mcp.server.fastmcp import Context
+
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import WORKSPACE_DIR, env_int
 from nucleo.server import UserError, tool
 from nucleo.workspace import IdConversazione, cartella_lavoro, percorso_workspace, relativo
@@ -32,9 +35,14 @@ FILE_LEGGI_MAX_CARATTERI = env_int("FILE_LEGGI_MAX_CARATTERI", 16000)
         "Estraggo il contenuto…",
         "Leggo il contenuto…",
     ],
+    avanzamento="Apro il file…",
 )
 async def file_leggi(
-    percorso: str, da_riga: int = 1, num_righe: int = 150, id_conversazione: IdConversazione = None
+    percorso: str,
+    da_riga: int = 1,
+    num_righe: int = 150,
+    id_conversazione: IdConversazione = None,
+    ctx: Context | None = None,
 ) -> str:
     p = percorso_workspace(percorso, cartella_lavoro(id_conversazione))
     intestazione, righe = await asyncio.to_thread(_righe_file, p, percorso)
@@ -213,6 +221,7 @@ async def _elenca_file(percorso: str, pattern: str, id_conversazione: str | None
         "Cerco nelle cartelle…",
         "Scorro i file alla ricerca…",
     ],
+    avanzamento="Cerco nei file…",
 )
 async def file_cerca(
     regex: str = "",
@@ -220,6 +229,7 @@ async def file_cerca(
     filtro_file: str = "*",
     ignora_maiuscole: bool = False,
     id_conversazione: IdConversazione = None,
+    ctx: Context | None = None,
 ) -> str:
     if not regex:
         return await _elenca_file(percorso, filtro_file, id_conversazione)
@@ -233,9 +243,12 @@ async def file_cerca(
     def _cerca() -> list[str]:
         trovati = []
         files = [base] if base.is_file() else base.rglob(filtro_file or "*")
+        esaminati = 0
         for f in files:
             if not f.is_file() or any(x in f.parts for x in (".git", "node_modules", "__pycache__")):
                 continue
+            esaminati += 1
+            avanza(f"Cerco nei file: {esaminati} esaminati, {len(trovati)} corrispondenze", esaminati)
             with contextlib.suppress(OSError):
                 if f.stat().st_size > 5 * 1024 * 1024:
                     continue

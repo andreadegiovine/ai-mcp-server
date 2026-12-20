@@ -22,6 +22,7 @@ Il punto di ingresso è `mcp_server.py` (moduli in `nucleo/` e `tools/`), pensat
 - [Home Assistant](#home-assistant)
 - [Musica](#musica)
 - [Domande all'utente](#domande-allutente)
+- [Avanzamento dal vivo](#avanzamento-dal-vivo)
 - [Email e WhatsApp](#email-e-whatsapp)
 - [Cartelle per conversazione](#cartelle-per-conversazione)
 - [Leggere documenti](#leggere-documenti)
@@ -119,7 +120,7 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 
 ## Come funziona
 
-- **Protocollo:** MCP *Streamable HTTP*, montato sulla **root `/`**, non su `/mcp`. Così si evita il bug di OpenWebUI che toglie lo slash finale dagli URL e produce un redirect 307 seguito da un 404. Di default il server usa sessioni e risposte in streaming, necessarie per i moduli interattivi (vedi [Domande all'utente](#domande-allutente)); con `ENABLE_ELICITATION=false` torna alla modalità senza sessione con risposte JSON (`stateless_http` + `json_response`).
+- **Protocollo:** MCP *Streamable HTTP*, montato sulla **root `/`**, non su `/mcp`. Così si evita il bug di OpenWebUI che toglie lo slash finale dagli URL e produce un redirect 307 seguito da un 404. Le risposte sono sempre in streaming (SSE), perché ci viaggiano le [notifiche di avanzamento](#avanzamento-dal-vivo) dei tool lunghi. Di default il server usa anche le sessioni, necessarie per i moduli interattivi (vedi [Domande all'utente](#domande-allutente)); con `ENABLE_ELICITATION=false` lavora senza sessione (`stateless_http`).
 - **Concorrenza:** tutti i tool sono asincroni. Le chiamate bloccanti (HTTP verso le API, yt-dlp, Google API) girano in thread separati, quindi una richiesta lenta non ferma le altre.
 - **Browser:** una sessione Chromium persistente gestita da Playwright. I cookie, ad esempio il consenso di Google, vengono salvati in `data/browser_state.json`. Ogni richiesta apre la propria pagina, fino a `BROWSER_MAX_PAGES` pagine in parallelo, e il browser si riavvia da solo se va in crash. La [navigazione interattiva](#navigazione-interattiva) usa invece un contesto separato per ogni conversazione, che non viene salvato.
 - **Gestione degli errori:** ogni tool restituisce un messaggio leggibile dal modello, ad esempio "⚠️ Entità inesistente, usa hass_cerca_entita", invece di un traceback.
@@ -562,7 +563,54 @@ Lo strumento funziona in due modalità.
 
 **2. Modulo interattivo (attivo di default).** Con `ENABLE_ELICITATION=true` il server usa l'*elicitation* MCP: se il client la supporta, mostra all'utente un modulo con le opzioni (menu a tendina, scelta multipla, campo libero) e la risposta torna direttamente al modello, nella stessa chiamata. Se il client non la supporta, lo strumento ripiega da solo sulla domanda in chat.
 
-> Per l'elicitation il server deve inviare una richiesta al client durante l'esecuzione di un tool, cosa possibile solo con sessione e risposte in streaming. Per questo, con `ENABLE_ELICITATION=true`, il server non usa le modalità `stateless_http` e `json_response`. Il ripiego automatico copre la domanda, non il cambio di trasporto: se OpenWebUI ha problemi a collegarsi o a usare gli strumenti, imposta `ENABLE_ELICITATION=false` e riavvia il servizio. Le domande diventano solo testuali e il server torna alla modalità senza sessione, la più conservativa.
+> Per l'elicitation il server deve inviare una richiesta al client durante l'esecuzione di un tool, cosa possibile solo con sessione e risposte in streaming. Per questo, con `ENABLE_ELICITATION=true`, il server non usa la modalità `stateless_http`. Il ripiego automatico copre la domanda, non il cambio di trasporto: se OpenWebUI ha problemi a collegarsi o a usare gli strumenti, imposta `ENABLE_ELICITATION=false` e riavvia il servizio. Le domande diventano solo testuali e il server torna alla modalità senza sessione, la più conservativa. Le risposte restano in streaming, così l'[avanzamento dal vivo](#avanzamento-dal-vivo) continua a funzionare.
+
+---
+
+## Avanzamento dal vivo
+
+I tool che possono durare più di qualche secondo inviano al client notifiche di avanzamento MCP (`notifications/progress`): il proxy le mostra nella riga di stato di Open WebUI mentre il tool lavora («Scarico da example.com: 12,3 di 80,0 MB», «Comando in esecuzione… 30 s»). Le notifiche partono solo se il client le chiede, mandando un `progressToken` con la chiamata; gli altri client (es. il bridge Echo) non vedono differenze. Nomi, descrizioni e schemi dei tool non cambiano.
+
+**Formato**
+
+- `progress`: 0 nella prima notifica, poi sempre crescente, come chiede il protocollo.
+- `total`: solo quando è noto (byte di un download, pagine di un PDF, parti del riepilogo, immagini da inviare), altrimenti assente.
+- `message`: una frase breve in italiano sul passo in corso, al massimo 80 caratteri. Non contiene mai risultati, output dei comandi, testi scritti dall'utente, query di ricerca, percorsi o parametri degli URL (dei siti c'è solo il nome) né segreti: ogni messaggio passa anche dal mascheramento usato per i log.
+- Frequenza: al massimo una notifica al secondo (nei cicli veloci arriva il passo più recente). Se per 10 secondi non c'è un passo nuovo, il messaggio si ripete con il tempo trascorso dall'inizio, es. «Attendo la conferma dell'utente… 30 s».
+- Un errore nell'invio (client disconnesso, stream chiuso) viene ignorato: il tool finisce comunque.
+
+**Tool e messaggi**
+
+| Tool | Messaggi |
+|---|---|
+| `cerca_online` | «Avvio della ricerca…» → «Cerco con Google» → «Google senza risultati, provo con DuckDuckGo» / «…con Bing»; notizie: «Cerco le notizie su Google News»; immagini: «Cerco le immagini con DuckDuckGo» → «Scarico 6 anteprime» |
+| `leggi_pagina_web` | «Apro la pagina…» → «Controllo la pagina su example.com» → «Apro la pagina su example.com» → «Attendo il caricamento della pagina» → «Estraggo il testo»; PDF: «Scarico il PDF da example.com: 3,1 di 12,0 MB» → «Leggo il PDF: pagina 5 di 40» |
+| `screenshot_pagina` | «Apro la pagina…» → «Apro la pagina su example.com» → «Attendo il caricamento della pagina» → «Scatto lo screenshot» |
+| `scarica_file` | «Avvio del download…» → «Scarico da example.com: 12,3 di 80,0 MB» (total in byte, se il server indica la dimensione) |
+| `naviga_apri` | «Apro il browser…» → «Apro la pagina su example.com» → «Attendo il caricamento della pagina» → «Leggo la pagina» |
+| `naviga_azione` | «Agisco sulla pagina…» → «Clicco l'elemento» / «Scrivo nel campo» / «Premo il tasto» / «Torno alla pagina precedente»… → «Attendo il caricamento della pagina» → «Leggo la pagina» |
+| `vedi_immagine` | «Apro l'immagine…» → «Scarico l'immagine da example.com: 1,2 di 2,0 MB» |
+| `file_leggi` | «Apro il file…» → «Analizzo report.pdf» → «Leggo report.pdf: pagina 5 di 40» → «OCR di report.pdf: pagina 2 di 6» / «Converto vecchio.doc con LibreOffice» / «Riconosco il testo di foto.jpg (OCR)» |
+| `file_cerca` | «Cerco nei file…» → «Cerco nei file: 1200 esaminati, 3 corrispondenze» |
+| `terminale_esegui` | «Avvio del comando…» → «Comando in esecuzione» → «Comando in esecuzione… 20 s» (mai l'output) |
+| `esegui_python` | «Avvio del codice Python…» → «Codice Python in esecuzione» → «… 20 s» |
+| `ambiente_installa` | «Avvio dell'installazione…» → «Scarico e installo node 22» → «… 40 s» |
+| `github_clona` | «Avvio del clone…» → «Clono utente/progetto da GitHub» |
+| `github_push` | «Preparo il push…» → «Attendo la conferma dell'utente» → «Invio dei commit a GitHub (utente/progetto)» |
+| `github_crea_pull_request` | «Preparo la pull request…» → «Attendo la conferma dell'utente» → «Apro la pull request su GitHub» |
+| `hass_storico` | «Preparo lo storico…» → «Leggo lo storico di Home Assistant» → «Riassumo 3.400 valori» / «Leggo le statistiche a lungo termine» |
+| `riepilogo_giornata` | «Preparo il riepilogo…» → «Raccolgo le informazioni: 2 di 4 (meteo, timer)» |
+| `meteo`, `calendario_eventi` | «Consulto il meteo…» / «Consulto il calendario…» e, se il servizio è lento, il tempo trascorso |
+| `posta` | «Apro la posta…» → «Mi collego alla casella» → «Cerco i messaggi» → «Leggo le intestazioni di 10 email» / «Scarico il messaggio» |
+| `musica_riproduci` | «Preparo la musica…» → «Cerco il brano su YouTube» → «Preparo lo streaming del brano» → «Avvio la riproduzione su Cucina» |
+| `radio` | «Preparo la radio…» → «Cerco la stazione» → «Avvio la radio sull'Echo» |
+| `chiedi_all_utente` | «Preparo la domanda…» → «Attendo la risposta dell'utente… 30 s» (con il modulo interattivo) |
+| `invia_email` | «Preparo l'email…» → «Attendo la conferma dell'utente» → «Preparo l'allegato 1 di 2» → «Mi collego al server di posta» → «Invio dell'email» |
+| `invia_whatsapp` | «Preparo il messaggio WhatsApp…» → «Attendo la conferma dell'utente» → «Invio del messaggio WhatsApp» → «Invio l'immagine 1 di 3» |
+
+Gli altri tool rispondono in pochi istanti e non inviano notifiche.
+
+Per aggiungere l'avanzamento a un tool: nel decoratore `@tool` indica `avanzamento="Messaggio iniziale…"`, aggiungi il parametro `ctx: Context | None = None` (l'SDK lo esclude dallo schema) e segnala i passi con `avanza("Passo in corso", progress, total)` da `nucleo/avanzamento.py`, anche dentro `asyncio.to_thread`. Frequenza, attese, valori crescenti ed errori li gestisce il modulo.
 
 ---
 
@@ -959,9 +1007,15 @@ Per eseguire solo alcune aree, indicale per nome (sono i file di `tests/sezioni/
 /opt/mcp-server/venv/bin/python tests/run_tests.py home_assistant hass_extra
 ```
 
+Il test `avanzamento` confronta nomi, descrizioni, schemi, annotazioni e `meta` degli strumenti con l'istantanea `tests/dati/strumenti.json`: il proxy li mette nel prompt del modello, e un cambiamento costringe il motore a rileggere tutte le chat. Se un cambiamento è voluto, aggiorna l'istantanea e includila nel commit:
+
+```bash
+AGGIORNA_ISTANTANEA=1 /opt/mcp-server/venv/bin/python tests/run_tests.py autenticazione avanzamento
+```
+
 A ogni push GitHub Actions esegue lint (`ruff`), formattazione e tutta la suite su Python 3.11 e 3.12 ([`.github/workflows/test.yml`](.github/workflows/test.yml)); lo stato è nel badge in cima a questo README.
 
-Copre 398 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, file della conversazione aperti nel browser (mock con CSS e script, confinamento alla cartella), Google Calendar (con un servizio simulato) e il parsing di date e durate.
+Copre 413 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, file della conversazione aperti nel browser (mock con CSS e script, confinamento alla cartella), avanzamento dal vivo dei tool lunghi (con un client che passa `progress_callback`: messaggi, valori crescenti, frequenza, attese, errori di invio, anche senza sessione) e strumenti invariati rispetto all'istantanea `tests/dati/strumenti.json`, Google Calendar (con un servizio simulato) e il parsing di date e durate.
 
 Richiede Chromium per Playwright. Se sono installati LibreOffice e tesseract, vengono provati anche i vecchi formati Office, gli OpenDocument e l'OCR; altrimenti quei test vengono saltati. Se Playwright non trova il browser, imposta `CHROMIUM_PATH`.
 
@@ -977,6 +1031,7 @@ Non è coperto dai test automatici, perché richiede servizi esterni reali: le p
 ├── nucleo/                    # servizi comuni
 │   ├── configurazione.py      # variabili d'ambiente, cartelle dati, logging
 │   ├── server.py              # server MCP, decoratore dei tool, gestione degli errori
+│   ├── avanzamento.py         # notifiche di avanzamento dei tool lunghi (notifications/progress)
 │   ├── utilita.py             # date e durate in italiano, formattazione, archivio JSON
 │   ├── rete.py                # download sicuri e controllo degli URL (anti-SSRF)
 │   ├── browser.py             # Chromium condiviso dai tool web
@@ -1008,6 +1063,7 @@ Non è coperto dai test automatici, perché richiede servizi esterni reali: le p
 │   ├── run_tests.py           # suite end-to-end: avvia i servizi finti ed esegue le aree in ordine
 │   ├── comune.py              # ambiente di prova comune e funzioni di controllo
 │   ├── sezioni/               # un file per area di test (web, terminale, home_assistant, ...)
+│   ├── dati/strumenti.json    # istantanea degli strumenti come li vede il modello
 │   ├── mocks.py               # Home Assistant, sito web, API, gateway e bridge Echo finti
 │   └── documenti.py           # documenti di prova (Word, Excel, PowerPoint, PDF, ...)
 └── docs/

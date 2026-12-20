@@ -11,7 +11,10 @@ import time
 from pathlib import Path
 from typing import Literal
 
+from mcp.server.fastmcp import Context
+
 from nucleo import echo_bridge
+from nucleo.avanzamento import avanza
 from nucleo.configurazione import DATA_DIR, WORKSPACE_DIR, env_int, logger
 from nucleo.sandbox import comando_da_eseguire, esegui_comando, limiti_processo, prepara_rete, quote_shell
 from nucleo.server import UserError, tool
@@ -172,6 +175,7 @@ def _nome_vocale(comando: str) -> str:
         "Avvio il processo…",
         "Avvio l'esecuzione…",
     ],
+    avanzamento="Avvio del comando…",
 )
 async def terminale_esegui(
     comando: str,
@@ -180,6 +184,7 @@ async def terminale_esegui(
     in_background: bool = False,
     avvisa_al_termine: bool = False,
     id_conversazione: IdConversazione = None,
+    ctx: Context | None = None,
 ) -> str:
     if not comando.strip():
         raise UserError("Comando vuoto.")
@@ -203,6 +208,7 @@ async def terminale_esegui(
             f"\nUsa terminale_processi(azione='output', id='{jid}') per seguirlo.{avviso}"
         )
     timeout = max(1, min(int(timeout_secondi or 120), TERMINAL_MAX_TIMEOUT))
+    avanza("Comando in esecuzione")  # mai l'output: può contenere dati o segreti
     codice, out, durata = await esegui_comando(comando, cwd, timeout, base)
     return (
         f"$ {comando}\n[cartella: {relativo(cwd, base)} · codice uscita: {codice} · {durata:.1f}s]\n\n"
@@ -267,8 +273,11 @@ async def terminale_processi(
         "Lancio lo script…",
         "Elaboro i dati…",
     ],
+    avanzamento="Avvio del codice Python…",
 )
-async def esegui_python(codice: str, timeout_secondi: int = 60, id_conversazione: IdConversazione = None) -> str:
+async def esegui_python(
+    codice: str, timeout_secondi: int = 60, id_conversazione: IdConversazione = None, ctx: Context | None = None
+) -> str:
     base = cartella_lavoro(id_conversazione)
     tmpdir = base / ".tmp"
     tmpdir.mkdir(exist_ok=True)
@@ -276,6 +285,7 @@ async def esegui_python(codice: str, timeout_secondi: int = 60, id_conversazione
     await asyncio.to_thread(script.write_text, codice, encoding="utf-8")
     try:
         timeout = max(1, min(int(timeout_secondi or 60), TERMINAL_MAX_TIMEOUT))
+        avanza("Codice Python in esecuzione")
         codice_uscita, out, durata = await esegui_comando(
             f"{quote_shell(sys.executable)} {quote_shell(str(script))}", base, timeout, base
         )

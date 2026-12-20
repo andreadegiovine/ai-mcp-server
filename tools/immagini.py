@@ -8,6 +8,7 @@ from urllib.parse import quote_plus
 from mcp.server.fastmcp import Context
 from mcp.types import ImageContent, TextContent
 
+from nucleo.avanzamento import avanza
 from nucleo.browser import BROWSER, PLAYWRIGHT_DISPONIBILE, accetta_cookie
 from nucleo.configurazione import logger
 from nucleo.link_file import markdown_file
@@ -88,11 +89,13 @@ async def cerca_immagini(query: str, numero: int = 4, mostra_anteprime: bool = T
     n = max(1, min(int(numero or 4), 10))
     risultati: list[dict] = []
     errori = []
+    avanza("Cerco le immagini con DuckDuckGo")
     try:
         risultati = await asyncio.wait_for(asyncio.to_thread(_immagini_ddg, query, n + 4), timeout=25)
     except Exception as e:
         errori.append(f"DuckDuckGo: {e}")
     if not risultati and PLAYWRIGHT_DISPONIBILE:
+        avanza("DuckDuckGo senza risultati, provo con Bing")
         try:
             risultati = await asyncio.wait_for(_immagini_bing(query, n + 4), timeout=35)
         except Exception as e:
@@ -103,6 +106,7 @@ async def cerca_immagini(query: str, numero: int = 4, mostra_anteprime: bool = T
 
     anteprime: list[ImageContent | None] = [None] * len(risultati)
     if mostra_anteprime:
+        avanza(f"Scarico {min(len(risultati), n + 2)} anteprime")
         anteprime = list(
             await asyncio.gather(*[asyncio.to_thread(_scarica_anteprima, r) for r in risultati[: n + 2]])
         ) + [None] * max(0, len(risultati) - n - 2)
@@ -149,13 +153,16 @@ async def cerca_immagini(query: str, numero: int = 4, mostra_anteprime: bool = T
         "Do un'occhiata all'immagine…",
         "Esamino l'immagine…",
     ],
+    avanzamento="Apro l'immagine…",
 )
 async def vedi_immagine(
     sorgente: str, id_conversazione: IdConversazioneFacoltativo = None, ctx: Context | None = None
 ) -> list:
     sorgente = sorgente.strip()
     if sorgente.startswith(("http://", "https://")):
-        dati, headers, finale = await asyncio.to_thread(http_get, sorgente, max_bytes=15 * 1024 * 1024)
+        dati, headers, finale = await asyncio.to_thread(
+            http_get, sorgente, max_bytes=15 * 1024 * 1024, avanzamento="Scarico l'immagine"
+        )
         md = f"![immagine]({finale})"
     else:
         base = cartella_lavoro(id_conversazione)

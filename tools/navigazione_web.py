@@ -17,6 +17,7 @@ from urllib.parse import quote, quote_plus, urlparse
 from mcp.server.fastmcp import Context
 from mcp.types import TextContent
 
+from nucleo.avanzamento import avanza
 from nucleo.browser import (
     BROWSER,
     PLAYWRIGHT_DISPONIBILE,
@@ -234,6 +235,7 @@ async def chiudi_tutte() -> None:
 
 
 async def _aspetta_caricamento(page: "Page") -> None:
+    avanza("Attendo il caricamento della pagina")
     with contextlib.suppress(Exception):
         await page.wait_for_load_state("domcontentloaded", timeout=5000)
     with contextlib.suppress(Exception):
@@ -242,6 +244,7 @@ async def _aspetta_caricamento(page: "Page") -> None:
 
 async def _stato(page: "Page", screenshot: bool = False, base=None) -> list:
     """Testo della pagina, titolo, URL ed elementi interattivi; con screenshot anche l'immagine."""
+    avanza("Leggo la pagina" + (" e scatto lo screenshot" if screenshot else ""))
     stato = await page.evaluate(_JS_STATO, NAVIGA_ELEMENTI_MAX)
     testo = (stato.get("testo") or "").strip()
     parti = [f"URL: {page.url}", f"Titolo: {await page.title()}", f"\n{testo[:NAVIGA_TESTO_CHARS]}"]
@@ -367,10 +370,23 @@ async def _campo(page: "Page", selettore: str, testo: str):
     raise UserError(f"Non trovo il campo '{selettore or testo}'{dettaglio}.")
 
 
+_FRASI_AZIONE = {
+    "indietro": "Torno alla pagina precedente",
+    "avanti": "Vado alla pagina successiva",
+    "aggiorna": "Ricarico la pagina",
+    "scorri_giu": "Scorro la pagina",
+    "scorri_su": "Scorro la pagina",
+    "clicca": "Clicco l'elemento",
+    "scrivi": "Scrivo nel campo",
+    "premi": "Premo il tasto",
+}
+
+
 def _crea_azione(azione: str, selettore: str, testo: str, valore: str, s: _Sessione):
     """La funzione che esegue l'azione sulla pagina (senza leggerne lo stato)."""
 
     async def esegui(page: "Page") -> None:
+        avanza(_FRASI_AZIONE.get(azione, "Agisco sulla pagina"))  # mai il testo scritto: può essere una password
         if azione == "indietro":
             await page.go_back(wait_until="domcontentloaded", timeout=25000)
         elif azione == "avanti":
@@ -453,14 +469,19 @@ async def _esegui_confermato(s: _Sessione, dati: dict) -> list:
         "Apro il browser…",
         "Visito la pagina…",
     ],
+    avanzamento="Apro il browser…",
 )
-async def naviga_apri(url: str, screenshot: bool = False, id_conversazione: IdConversazione = None) -> list:
+async def naviga_apri(
+    url: str, screenshot: bool = False, id_conversazione: IdConversazione = None, ctx: Context | None = None
+) -> list:
     _browser_disponibile()
     url = await asyncio.to_thread(url_o_file, url, cartella_lavoro(id_conversazione))
     chiave = _chiave(id_conversazione)
     s = await _sessione(chiave, crearla=True)
 
     async def apri(page: "Page") -> None:
+        host = urlparse(url).hostname or ""
+        avanza("Apro un file della conversazione" if e_url_workspace(url) else f"Apro la pagina su {host}")
         resp = await page.goto(url, wait_until="domcontentloaded", timeout=25000)
         if resp is not None and resp.status >= 400:
             raise UserError(f"La pagina ha risposto con HTTP {resp.status}: {page.url}")
@@ -492,6 +513,7 @@ async def naviga_apri(url: str, screenshot: bool = False, id_conversazione: IdCo
         "Procedo con la navigazione…",
         "Agisco sulla pagina…",
     ],
+    avanzamento="Agisco sulla pagina…",
 )
 async def naviga_azione(
     azione: str = "",
