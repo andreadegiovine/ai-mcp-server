@@ -7,12 +7,13 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import parse_qs, urlparse
 
 from mcp.server.fastmcp import Context
 
 from nucleo import echo_bridge
 from nucleo.avanzamento import avanza
-from nucleo.configurazione import env_bool, env_int, logger
+from nucleo.configurazione import DATA_DIR, env_bool, env_int, logger
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import fmt_durata, normalizza
 
@@ -28,9 +29,44 @@ except ImportError:  # pragma: no cover
 
 
 MUSIC_START_TIMEOUT = env_int("MUSIC_START_TIMEOUT", 45)
+# risultati delle ricerche riusati per qualche ora (la stessa richiesta parte subito); 0 = nessuna cache
+MUSICA_CACHE_ORE = env_int("MUSICA_CACHE_ORE", 6)
+# cache di yt-dlp (player di YouTube e soluzione della firma): senza, ogni brano li ricalcola
+_CARTELLA_CACHE_YTDLP = DATA_DIR / "cache" / "yt-dlp"
 
 # la musica suona solo sugli Echo: serve il bridge
 FUNZIONALITA["music"] = env_bool("ENABLE_MUSIC", True) and yt_dlp is not None and echo_bridge.attivo()
+
+
+_RE_ETICHETTE = re.compile(
+    r"\s*[\(\[][^\)\]]*(official|ufficiale|video|audio|lyric|testo|remaster|hd|4k|visualizer)[^\)\]]*[\)\]]",
+    re.I,
+)
+
+
+def rispondi(dettagli: str, frase: str, *, se: str = "") -> str:
+    """Risultato per il modello: i dettagli e la frase breve da dire all'utente, così non ne improvvisa una lunga.
+
+    'se' limita la frase a un caso (es. "se chiede cosa sta suonando"): per le altre domande valgono i dettagli."""
+    if se:
+        return f"{dettagli}\nRisposta per l'utente {se} (breve, senza aggiungere altro): {frase}"
+    return f"{dettagli}\nRisposta per l'utente (dilla così, senza aggiungere altro): {frase}"
+
+
+def nome_brano(b: "Brano") -> str:
+    """Titolo da dire a voce: senza etichette come "(Official Video)", con l'artista se c'è."""
+    titolo = _RE_ETICHETTE.sub("", b.titolo).strip(" -–|") or b.titolo
+    return f"{titolo} di {b.artista}" if b.artista and normalizza(b.artista) not in normalizza(titolo) else titolo
+
+
+def _scadenza_audio(url: str) -> float:
+    """Fino a quando riusare un URL audio: 15 minuti prima della scadenza indicata da YouTube (max 6 ore)."""
+    adesso = time.time()
+    try:
+        scade = float(parse_qs(urlparse(url).query).get("expire", ["0"])[0])
+    except (TypeError, ValueError):
+        scade = 0
+    return min(scade - 900, adesso + 6 * 3600) if scade else adesso + 3600
 
 
 @dataclass
@@ -74,9 +110,23 @@ class YouTube:
 
     @staticmethod
     def _ydl(extra: dict | None = None):
-        opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True, "socket_timeout": 15}
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "noplaylist": True,
+            "socket_timeout": 15,
+            "cachedir": str(_CARTELLA_CACHE_YTDLP),
+            # per l'URL audio diretto non servono i manifest DASH e HLS: sono richieste in più
+            "youtube_include_dash_manifest": False,
+            "youtube_include_hls_manifest": False,
+        }
         opts.update(extra or {})
         return yt_dlp.YoutubeDL(opts)
+
+    def preriscalda(self) -> None:
+        """Prepara YouTube Music all'avvio del server, così la prima richiesta non paga l'inizializzazione."""
+        self._ytmusic()
 
     @staticmethod
     def _artisti(item: dict) -> str:
@@ -171,9 +221,8 @@ class BackendEcho:
         except echo_bridge.BridgeError as e:
             raise UserError(str(e)) from e
 
-    async def riproduci(self, brano: Brano) -> None:
-        avanza("Preparo lo streaming del brano")
-        info = await asyncio.to_thread(self.yt.stream, brano.video_id)
+    async def riproduci(self, brano: Brano, info: dict) -> None:
+        """Manda al bridge l'audio del brano (info: url e intestazioni, da LettoreMusicale.audio)."""
         self._url_corrente = info["url"]
         titolo = f"{brano.titolo} di {brano.artista}" if brano.artista else brano.titolo
         avanza(f"Avvio la riproduzione su {self.nome}")
@@ -246,6 +295,51 @@ class LettoreMusicale:
         self._fallimenti = 0
         self._estendendo = False
         self._ids: set[str] = set()
+        self._cache_ricerche: dict[tuple[str, int], tuple[float, list[Brano]]] = {}
+        self._cache_audio: dict[str, tuple[float, dict]] = {}
+        self._preparazione: asyncio.Task | None = None
+        self._preriscaldo: asyncio.Task | None = None
+
+    async def trova(self, richiesta: str, n: int) -> list[Brano]:
+        """Brani per la richiesta: dalla cache se la stessa richiesta è stata fatta da poco."""
+        chiave = (normalizza(richiesta), n)
+        voce = self._cache_ricerche.get(chiave)
+        if voce and voce[0] > time.time():
+            return voce[1]
+        brani = await asyncio.to_thread(self.yt.cerca, richiesta, n)
+        if brani and MUSICA_CACHE_ORE > 0:
+            if len(self._cache_ricerche) >= 200:
+                self._cache_ricerche.pop(next(iter(self._cache_ricerche)))
+            self._cache_ricerche[chiave] = (time.time() + MUSICA_CACHE_ORE * 3600, brani)
+        return brani
+
+    async def audio(self, brano: Brano) -> tuple[dict, bool]:
+        """(url e intestazioni dell'audio, True se dalla cache). Gli URL scadono: si riusano fino a poco prima."""
+        voce = self._cache_audio.get(brano.video_id)
+        if voce and voce[0] > time.time():
+            return voce[1], True
+        info = await asyncio.to_thread(self.yt.stream, brano.video_id)
+        if len(self._cache_audio) >= 100:
+            self._cache_audio.pop(next(iter(self._cache_audio)))
+        self._cache_audio[brano.video_id] = (_scadenza_audio(info.get("url", "")), info)
+        return info, False
+
+    def _prepara_prossimo(self) -> None:
+        """Ricava in anticipo l'audio del brano successivo: il passaggio al prossimo diventa quasi immediato."""
+        if self._preparazione is not None and not self._preparazione.done():
+            return
+        prossimo = self.coda[self.indice + 1] if 0 <= self.indice + 1 < len(self.coda) else None
+        voce = self._cache_audio.get(prossimo.video_id) if prossimo else None
+        if prossimo is None or (voce and voce[0] > time.time()):
+            return
+
+        async def prepara() -> None:
+            try:
+                await self.audio(prossimo)
+            except Exception as e:
+                logger.info(f"[musica] brano successivo non preparato: {e}")
+
+        self._preparazione = asyncio.get_running_loop().create_task(prepara())
 
     @property
     def corrente(self) -> Brano | None:
@@ -254,6 +348,12 @@ class LettoreMusicale:
     def avvia_monitor(self) -> None:
         if self._monitor is None or self._monitor.done():
             self._monitor = asyncio.get_running_loop().create_task(self._ciclo_monitor())
+
+    def preriscalda(self) -> None:
+        """All'avvio del server prepara YouTube Music in sottofondo: la prima richiesta non aspetta."""
+        prepara = getattr(self.yt, "preriscalda", None)
+        if prepara is not None:
+            self._preriscaldo = asyncio.get_running_loop().create_task(asyncio.to_thread(prepara))
 
     async def chiudi(self) -> None:
         if self._monitor:
@@ -287,16 +387,28 @@ class LettoreMusicale:
             raise UserError("Nessuna riproduzione avviata.")
         await self.backend.spegni_tra(minuti)  # il bridge abbassa piano il volume prima di fermarsi
         if minuti <= 0:
-            return "Spegnimento programmato annullato."
-        return f"La musica si fermerà tra {fmt_durata(minuti * 60)}."
+            return rispondi("Spegnimento programmato annullato.", "Ok, niente spegnimento.")
+        quando = fmt_durata(minuti * 60)
+        return rispondi(f"La musica si fermerà tra {quando}.", f"Spengo la musica tra {quando}.")
 
-    async def _avvia_corrente(self) -> None:
+    async def _avvia_corrente(self, inizio: float | None = None, ricerca: float = 0.0) -> None:
         brano = self.corrente
+        t0 = time.monotonic()
+        avanza("Preparo lo streaming del brano")
+        info, da_cache = await self.audio(brano)
+        t1 = time.monotonic()
         self.attivo = True
         self._avvio = time.monotonic()
         self._visto_play = False
         logger.info(f"[musica] riproduco {brano.descr()} su {self.backend.nome}")
-        await self.backend.riproduci(brano)
+        await self.backend.riproduci(brano, info)
+        t2 = time.monotonic()
+        logger.info(
+            f"[musica] tempi: {f'ricerca {ricerca:.1f}s, ' if inizio is not None else ''}"
+            f"indirizzo audio {t1 - t0:.1f}s{' (cache)' if da_cache else ''}, avvio sul bridge {t2 - t1:.1f}s"
+            + (f", totale {t2 - inizio:.1f}s" if inizio is not None else "")
+        )
+        self._prepara_prossimo()
 
     async def _estendi_coda(self) -> None:
         if self._estendendo or not self.coda:
@@ -317,17 +429,20 @@ class LettoreMusicale:
                 if aggiunti >= 20:
                     break
             logger.info(f"[musica] aggiunti {aggiunti} brani simili a {seme.descr()}")
+            self._prepara_prossimo()
         except Exception as e:
             logger.warning(f"[musica] impossibile trovare brani simili: {e}")
         finally:
             self._estendendo = False
 
     async def riproduci(self, richiesta: str, echo: str, simili: bool) -> str:
+        inizio = time.monotonic()
         avanza("Cerco il brano su YouTube")
-        brani = await asyncio.to_thread(self.yt.cerca, richiesta, 5)
+        # la ricerca del brano e quella dell'Echo sul bridge sono indipendenti: insieme
+        brani, nuovo_backend = await asyncio.gather(self.trova(richiesta, 5), self.risolvi_echo(echo))
+        ricerca = time.monotonic() - inizio
         if not brani:
             raise UserError(f"Nessun brano trovato su YouTube per '{richiesta}'.")
-        nuovo_backend = await self.risolvi_echo(echo)
         async with self._lock:
             if self.backend is not None and self.backend is not nuovo_backend and self.attivo:
                 with contextlib.suppress(Exception):
@@ -336,11 +451,11 @@ class LettoreMusicale:
             self.coda, self.indice, self.radio = [brani[0]], 0, simili
             self._ids = {brani[0].video_id}
             self._fallimenti = 0
-            await self._avvia_corrente()
+            await self._avvia_corrente(inizio, ricerca)
         self.avvia_monitor()
         if simili:
             asyncio.get_running_loop().create_task(self._estendi_coda())
-        return (
+        dettagli = (
             f"In riproduzione: {brani[0].descr()} su {self.backend.nome}.\n"
             + (
                 "Al termine continuerò con brani simili (radio)."
@@ -350,9 +465,10 @@ class LettoreMusicale:
             + "\nAlternative trovate: "
             + "; ".join(b.descr() for b in brani[1:4])
         )
+        return rispondi(dettagli, f"Ecco {nome_brano(brani[0])}.")
 
     async def accoda(self, richiesta: str) -> str:
-        brani = await asyncio.to_thread(self.yt.cerca, richiesta, 3)
+        brani = await self.trova(richiesta, 3)
         if not brani:
             raise UserError(f"Nessun brano trovato per '{richiesta}'.")
         b = brani[0]
@@ -362,7 +478,8 @@ class LettoreMusicale:
             else:
                 self.coda.insert(self.indice + 1, b)
                 self._ids.add(b.video_id)
-                return f"Aggiunto come prossimo brano: {b.descr()}"
+                self._prepara_prossimo()
+                return rispondi(f"Aggiunto come prossimo brano: {b.descr()}", f"Dopo questo metto {nome_brano(b)}.")
         return await self.riproduci(richiesta, "", self.radio)
 
     async def successivo(self) -> str:
@@ -374,19 +491,23 @@ class LettoreMusicale:
             self.attivo = False
             with contextlib.suppress(Exception):
                 await self.backend.stop()
-            return "Coda terminata: non ci sono altri brani."
+            return rispondi("Coda terminata: non ci sono altri brani.", "Non ci sono altri brani.")
         self.indice += 1
         await self._avvia_corrente()
         if self.radio and len(self.coda) - self.indice <= 3:
             asyncio.get_running_loop().create_task(self._estendi_coda())
-        return f"Ora in riproduzione: {self.corrente.descr()}"
+        return rispondi(
+            f"Ora in riproduzione: {self.corrente.descr()}", f"Passo al prossimo brano: {nome_brano(self.corrente)}."
+        )
 
     async def precedente(self) -> str:
         if self.indice <= 0:
             raise UserError("Non c'è un brano precedente.")
         self.indice -= 1
         await self._avvia_corrente()
-        return f"Ora in riproduzione: {self.corrente.descr()}"
+        return rispondi(
+            f"Ora in riproduzione: {self.corrente.descr()}", f"Torno al brano precedente: {nome_brano(self.corrente)}."
+        )
 
     async def _ciclo_monitor(self) -> None:
         while True:
@@ -409,6 +530,8 @@ class LettoreMusicale:
                 if not self._visto_play and trascorso < MUSIC_START_TIMEOUT:
                     continue
                 if not self._visto_play:
+                    if self.corrente is not None:  # l'audio ricavato non si apre (es. scaduto): non riusarlo
+                        self._cache_audio.pop(self.corrente.video_id, None)
                     self._fallimenti += 1
                     logger.warning(f"[musica] il brano non è partito ({self._fallimenti}/3)")
                     if self._fallimenti >= 3:
@@ -504,19 +627,19 @@ async def musica_controlla(
         raise UserError("Nessuna riproduzione avviata.")
     if azione == "pausa":
         await L.backend.pausa()
-        return "In pausa."
+        return rispondi("In pausa.", "Musica in pausa.")
     if azione == "riprendi":
         if not L.attivo and L.corrente:
             async with L._lock:
                 await L._avvia_corrente()
-            return f"Riprendo: {L.corrente.descr()}"
+            return rispondi(f"Riprendo: {L.corrente.descr()}", "Riprendo la musica.")
         await L.backend.riprendi()
         L.attivo = True
-        return "Riprendo la riproduzione."
+        return rispondi("Riprendo la riproduzione.", "Riprendo la musica.")
     if azione == "stop":
         L.attivo = False
         await L.backend.stop()
-        return "Riproduzione interrotta."
+        return rispondi("Riproduzione interrotta.", "Musica fermata.")
     if azione == "successivo":
         async with L._lock:
             return await L.successivo()
@@ -531,24 +654,27 @@ async def musica_controlla(
         L.radio = azione == "radio_on"
         if L.radio:
             asyncio.get_running_loop().create_task(L._estendi_coda())
-        return "Riproduzione continua di brani simili " + ("attivata." if L.radio else "disattivata.")
+        return rispondi(
+            "Riproduzione continua di brani simili " + ("attivata." if L.radio else "disattivata."),
+            "Finito questo brano continuo con brani simili." if L.radio else "Finito questo brano mi fermo.",
+        )
     attuale = await L.backend.volume()
     if azione == "volume":
         if valore is None:
-            return f"Volume attuale: {attuale}%"
+            return rispondi(f"Volume attuale: {attuale}%", f"Il volume è a {attuale}.")
         nuovo = int(valore)
     else:
         passo = abs(int(valore)) if valore else 10
         nuovo = attuale + passo if azione == "alza_volume" else attuale - passo
     nuovo = max(0, min(100, nuovo))
     await L.backend.imposta_volume(nuovo)
-    return f"Volume: {attuale}% → {nuovo}%"
+    return rispondi(f"Volume: {attuale}% → {nuovo}%", f"Volume a {nuovo}.")
 
 
 async def _stato() -> str:
     L = LETTORE
     if L.backend is None or L.corrente is None:
-        return "Nessuna musica in riproduzione."
+        return rispondi("Nessuna musica in riproduzione.", "Non sta suonando niente.")
     try:
         st, pos, vol = await asyncio.gather(L.backend.stato(), L.backend.posizione(), L.backend.volume())
     except Exception as e:
@@ -569,4 +695,11 @@ async def _stato() -> str:
     if prossimi:
         righe.append("Prossimi:")
         righe.extend(f"  {i}. {b.descr()}" for i, b in enumerate(prossimi, 1))
-    return "\n".join(righe)
+    frase = (
+        f"Sta suonando {nome_brano(L.corrente)}."
+        if st in ("playing", "attesa")
+        else f"È in pausa {nome_brano(L.corrente)}."
+        if st == "paused"
+        else "Non sta suonando niente."
+    )
+    return rispondi("\n".join(righe), frase, se="se chiede cosa sta suonando")

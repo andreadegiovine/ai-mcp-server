@@ -97,7 +97,10 @@ n_sandbox.NO_PROXY_SANDBOX = "localhost"
 
 
 class FakeYT:
+    chiamate: list = []  # ("cerca", query) / ("stream", id): per i test sulle cache
+
     def cerca(self, q, n=5):
+        self.chiamate.append(("cerca", q))
         return [
             t_musica.Brano("AAAAAAAAAAA", "Bohemian Rhapsody", "Queen", "5:55"),
             t_musica.Brano("ZZZZZZZZZZZ", "Altro", "X"),
@@ -110,6 +113,7 @@ class FakeYT:
         ]
 
     def stream(self, vid):
+        self.chiamate.append(("stream", vid))
         return {"url": f"http://cdn.example/{vid}.m4a", "titolo": vid, "thumb": "", "headers": {"User-Agent": "yt"}}
 
 

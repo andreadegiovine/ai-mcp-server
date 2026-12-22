@@ -6,6 +6,27 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-22 · Musica più veloce e risposte brevi
+
+### Problemi trovati
+- dalla richiesta all'avvio della musica passavano circa 30 secondi: ricerca, ricerca dell'Echo e indirizzo audio una dopo l'altra, yt-dlp che a ogni brano scaricava anche i manifest DASH e HLS e ricalcolava player e firma, YouTube Music inizializzato alla prima richiesta
+- dopo un comando musicale il modello improvvisava risposte lunghe
+
+### Attività svolte
+- ✅ ricerca del brano e dell'Echo in parallelo; YouTube Music preparato all'avvio
+- ✅ yt-dlp senza manifest DASH/HLS e con cache su disco (`DATA_DIR/cache/yt-dlp`)
+- ✅ cache delle ricerche (`MUSICA_CACHE_ORE`, default 6) e degli indirizzi audio (fino a 15 minuti dalla scadenza; scartati se il brano non parte)
+- ✅ indirizzo del brano successivo ricavato mentre suona quello in corso
+- ✅ riga `[musica] tempi:` nel log con ricerca, indirizzo audio, avvio sul bridge e totale
+- ✅ `musica_riproduci`, `musica_controlla` e `radio`: frase breve da dire all'utente in fondo al risultato
+- ✅ test (420 controlli), README
+
+### Decisioni prese
+- nomi, descrizioni e parametri degli strumenti invariati: la frase è nel risultato, non nella descrizione
+- per lo stato la frase vale solo se l'utente chiede cosa sta suonando; per prossimi brani e volume il modello usa i dettagli
+
+---
+
 ## 2026-12-20 · Avanzamento dal vivo dei tool lunghi
 
 ### Problemi trovati

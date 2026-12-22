@@ -41,5 +41,10 @@ async def esegui(k):
     )
     t = testo(await call("radio", azione="stop"))
     check("radio: stop", "spenta" in t and B["music"]["state"] == "idle", t)
+    check(
+        "radio: frase breve per l'utente",
+        "Risposta per l'utente (dilla così, senza aggiungere altro): Radio spenta." in t,
+        t,
+    )
     t = testo(await call("radio", nome="inesistente"))
     check("radio: stazione non trovata", "Nessuna stazione" in t, t)

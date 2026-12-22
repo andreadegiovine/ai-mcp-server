@@ -124,6 +124,7 @@ async def avvio() -> None:
         PROGRAMMATE.avvia()
     if FUNZIONALITA.get("music"):
         LETTORE.avvia_monitor()
+        LETTORE.preriscalda()
     if FUNZIONALITA["terminal"]:
         disponibile, motivo = await asyncio.to_thread(sandbox.sandbox_disponibile)
         if disponibile:

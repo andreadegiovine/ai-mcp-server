@@ -1,10 +1,13 @@
 """Test end-to-end: area musica."""
 
+import time
+
 from comune import (
     asyncio,
     check,
     mocks,
     sezione,
+    t_musica,
     testo,
 )
 
@@ -14,8 +17,14 @@ async def esegui(k):
     # --- Musica sull'Echo (bridge) ---
     sezione("musica")
     B = mocks.BRIDGE
+    YT = t_musica.LETTORE.yt
     t = testo(await call("musica_riproduci", richiesta="queen"))
     check("musica sull'Echo dell'ultima richiesta", "Echo Cucina" in t, t)
+    check(
+        "musica: frase breve per l'utente",
+        "Risposta per l'utente (dilla così, senza aggiungere altro): Ecco Bohemian Rhapsody di Queen." in t,
+        t,
+    )
     play = [c[1] for c in B["calls"] if c[0] == "music" and c[1].get("action") == "play"]
     check(
         "play con URL diretto, header e titolo",
@@ -31,6 +40,11 @@ async def esegui(k):
         "stato: in riproduzione, coda di brani simili senza ripetizioni",
         "in riproduzione" in t and "Simile B" in t and "Simile A" not in t,
         t,
+    )
+    check(
+        "musica: audio del brano successivo preparato in anticipo",
+        ("stream", "BBBBBBBBBBB") in YT.chiamate,
+        YT.chiamate[-5:],
     )
     await asyncio.sleep(7)  # il bridge finto finisce il brano dopo 5 s
     play = [c[1] for c in B["calls"] if c[0] == "music" and c[1].get("action") == "play"]
@@ -51,15 +65,49 @@ async def esegui(k):
     t = testo(await call("musica_controlla", azione="accoda", richiesta="altro"))
     check("aggiungi in coda", "prossimo" in t, t)
     t = testo(await call("musica_controlla", azione="successivo"))
-    check("salta al brano in coda", "Bohemian" in t, t)
+    check("salta al brano in coda", "Bohemian" in t and "Passo al prossimo brano: Bohemian Rhapsody" in t, t)
     await call("musica_controlla", azione="pausa")
     check("pausa sull'Echo", B["music"]["state"] == "paused", B["music"])
     await asyncio.sleep(3)
     check("in pausa niente avanzamento", B["music"]["url"].endswith("AAAAAAAAAAA.m4a"), B["music"])
     t = testo(await call("musica_controlla", azione="stop"))
-    check("stop sull'Echo", "interrotta" in t and B["music"]["state"] == "idle", t)
-    t = testo(await call("musica_riproduci", richiesta="queen", echo="camera", simili=False))
+    check("stop sull'Echo", "interrotta" in t and "Musica fermata." in t and B["music"]["state"] == "idle", t)
+    cerche = sum(1 for c in YT.chiamate if c == ("cerca", "Queen"))
+    stream = sum(1 for c in YT.chiamate if c == ("stream", "AAAAAAAAAAA"))
+    t = testo(await call("musica_riproduci", richiesta="Queen", echo="camera", simili=False))
     check("musica su un Echo per nome", "Echo Camera" in t, t)
+    check(
+        "musica: stessa richiesta e stesso brano dalla cache (niente nuova ricerca né nuovo indirizzo audio)",
+        sum(1 for c in YT.chiamate if c == ("cerca", "Queen")) == cerche
+        and sum(1 for c in YT.chiamate if c == ("stream", "AAAAAAAAAAA")) == stream,
+        YT.chiamate[-5:],
+    )
     await call("musica_controlla", azione="stop")
     t = testo(await call("musica_riproduci", richiesta="x", echo="bagno"))
     check("Echo inesistente", "Nessun Echo" in t and "Echo Cucina" in t, t)
+
+    # parti senza bridge: nomi da dire a voce, scadenza degli URL audio, opzioni di yt-dlp
+    B_ = t_musica.Brano
+    check(
+        "musica: titolo a voce senza etichette e senza artista ripetuto",
+        t_musica.nome_brano(B_("x", "Queen - Bohemian Rhapsody (Official Video Remastered)", "Queen"))
+        == "Queen - Bohemian Rhapsody"
+        and t_musica.nome_brano(B_("x", "Volare [Lyric Video]", "Modugno")) == "Volare di Modugno",
+        t_musica.nome_brano(B_("x", "Queen - Bohemian Rhapsody (Official Video Remastered)", "Queen")),
+    )
+    adesso = time.time()
+    scade = t_musica._scadenza_audio(f"https://rr1.googlevideo.com/videoplayback?expire={int(adesso + 3600)}&x=1")
+    check(
+        "musica: URL audio riusato fino a 15 minuti prima della scadenza",
+        abs(scade - (adesso + 2700)) < 5 and abs(t_musica._scadenza_audio("http://x/a.m4a") - (adesso + 3600)) < 5,
+        scade - adesso,
+    )
+    if t_musica.yt_dlp is not None:
+        opts = t_musica.YouTube._ydl().params
+        check(
+            "musica: yt-dlp con cache su disco e senza manifest DASH/HLS",
+            opts.get("cachedir", "").endswith("yt-dlp")
+            and opts.get("youtube_include_dash_manifest") is False
+            and opts.get("youtube_include_hls_manifest") is False,
+            {k: opts.get(k) for k in ("cachedir", "youtube_include_dash_manifest")},
+        )

@@ -64,7 +64,7 @@ async def radio(
     azione: Literal["ascolta", "cerca", "stop"] = "ascolta", nome: str = "", echo: str = "", ctx: Context | None = None
 ) -> str:
     from tools.annunci import risolvi_destinazione
-    from tools.musica import LETTORE
+    from tools.musica import LETTORE, rispondi
 
     destinazione = await risolvi_destinazione(echo)
     if destinazione == "all":
@@ -75,7 +75,7 @@ async def radio(
             await echo_bridge.richiesta("/api/music", {"action": "stop", "echo": destinazione})
         except echo_bridge.BridgeError as e:
             raise UserError(str(e)) from e
-        return "Radio spenta."
+        return rispondi("Radio spenta.", "Radio spenta.")
     if not nome.strip():
         raise UserError("Indica il nome della stazione.")
     avanza("Cerco la stazione")
@@ -98,5 +98,5 @@ async def radio(
         except echo_bridge.BridgeError as e:
             raise UserError(str(e)) from e
         dove = r.get("echo") or destinazione or "Echo"
-        return f"In onda {_descr(s)} su {dove}."
+        return rispondi(f"In onda {_descr(s)} su {dove}.", f"Ecco {s['name'].strip()}.")
     raise UserError(f"Le stazioni trovate per '{nome}' non hanno un flusso utilizzabile.")
