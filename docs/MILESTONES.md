@@ -21,6 +21,8 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 - ✅ `musica_riproduci`, `musica_controlla` e `radio`: frase breve da dire all'utente in fondo al risultato
 - ✅ test (420 controlli), README
 
+- ✅ volume sulla scala dell'Echo: un valore da 0 a 10 vale dieci volte tanto (2 = 20%), il volume letto viene detto da 0 a 10 (424 controlli)
+
 ### Decisioni prese
 - nomi, descrizioni e parametri degli strumenti invariati: la frase è nel risultato, non nella descrizione
 - per lo stato la frase vale solo se l'utente chiede cosa sta suonando; per prossimi brani e volume il modello usa i dettagli

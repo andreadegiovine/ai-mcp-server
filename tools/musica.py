@@ -661,14 +661,30 @@ async def musica_controlla(
     attuale = await L.backend.volume()
     if azione == "volume":
         if valore is None:
-            return rispondi(f"Volume attuale: {attuale}%", f"Il volume è a {attuale}.")
-        nuovo = int(valore)
+            livello = livello_volume(attuale)
+            return rispondi(f"Volume attuale: {livello} su 10 ({attuale}%)", f"Il volume è a {livello}.")
+        nuovo = percentuale_volume(valore)
     else:
-        passo = abs(int(valore)) if valore else 10
+        passo = percentuale_volume(abs(int(valore))) if valore else 10
         nuovo = attuale + passo if azione == "alza_volume" else attuale - passo
     nuovo = max(0, min(100, nuovo))
     await L.backend.imposta_volume(nuovo)
-    return rispondi(f"Volume: {attuale}% → {nuovo}%", f"Volume a {nuovo}.")
+    prima, dopo = livello_volume(attuale), livello_volume(nuovo)
+    return rispondi(f"Volume: {prima} → {dopo} su 10 ({attuale}% → {nuovo}%)", f"Volume a {dopo}.")
+
+
+def percentuale_volume(valore: int) -> int:
+    """Valore chiesto dall'utente in percentuale: da 0 a 10 è la scala dell'Echo (2 = 20%), oltre è già in %."""
+    v = int(valore)
+    return v * 10 if 0 <= v <= 10 else v
+
+
+def livello_volume(percentuale) -> int | str:
+    """Volume da dire all'utente, sulla scala 0-10 dell'Echo (20% = 2, 25% = 3)."""
+    try:
+        return int(float(percentuale) / 10 + 0.5)
+    except (TypeError, ValueError):
+        return percentuale
 
 
 async def _stato() -> str:
@@ -688,7 +704,7 @@ async def _stato() -> str:
     }
     righe = [
         f"{L.corrente.descr()}",
-        f"Stato: {nomi.get(st, st)}{(' · ' + pos) if pos else ''} · volume {vol}%",
+        f"Stato: {nomi.get(st, st)}{(' · ' + pos) if pos else ''} · volume {livello_volume(vol)} su 10",
         f"Echo: {L.backend.nome} · radio brani simili: {'sì' if L.radio else 'no'}",
     ]
     prossimi = L.coda[L.indice + 1 : L.indice + 11]

@@ -53,11 +53,30 @@ async def esegui(k):
         play[-1]["url"] == "http://cdn.example/BBBBBBBBBBB.m4a" and play[-1]["echo"] == "Echo Cucina",
         play[-1:],
     )
-    t = testo(await call("musica_controlla", azione="volume", valore=20))
+    t = testo(await call("musica_controlla", azione="volume"))
+    check("volume letto sulla scala 0-10 (40% = 4)", "Il volume è a 4." in t and "(40%)" in t, t)
+    t = testo(await call("musica_controlla", azione="volume", valore=2))
     vol = [c[1] for c in B["calls"] if c[0] == "set_volume"]
-    check("volume dell'Echo via MCP set_volume", "40% → 20%" in t and vol and vol[-1]["level"] == 20, (t, vol))
+    check(
+        "volume 2 = 20% sull'Echo via MCP set_volume",
+        "4 → 2 su 10 (40% → 20%)" in t and "Volume a 2." in t and vol and vol[-1]["level"] == 20,
+        (t, vol),
+    )
+    t = testo(await call("musica_controlla", azione="alza_volume", valore=3))
+    check("alza il volume di 3 = +30%", "(20% → 50%)" in t and "Volume a 5." in t, t)
+    t = testo(await call("musica_controlla", azione="volume", valore=20))
+    check("volume oltre 10 già in percentuale", "(50% → 20%)" in t, t)
     t = testo(await call("musica_controlla", azione="abbassa_volume"))
-    check("abbassa volume", "20% → 10%" in t, t)
+    check("abbassa volume di un livello", "(20% → 10%)" in t and "Volume a 1." in t, t)
+    check(
+        "volume: conversioni 0-10 e arrotondamento",
+        t_musica.percentuale_volume(0) == 0
+        and t_musica.percentuale_volume(10) == 100
+        and t_musica.percentuale_volume(11) == 11
+        and t_musica.livello_volume(25) == 3
+        and t_musica.livello_volume(24) == 2
+        and t_musica.livello_volume("?") == "?",
+    )
     t = testo(await call("musica_controlla", azione="spegni_tra", valore=30))
     check("spegnimento programmato", "30 min" in t and B["sleep"] == 30, (t, B["sleep"]))
     t = testo(await call("musica_controlla"))
