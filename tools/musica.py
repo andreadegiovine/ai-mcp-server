@@ -260,12 +260,14 @@ class BackendEcho:
     async def stop(self) -> None:
         await self._musica("stop")
 
-    async def volume(self) -> int:
+    async def volume(self) -> int | None:
+        """Volume 0-100, None se l'Echo non l'ha comunicato."""
         try:
-            v = await echo_bridge.volume(self.echo)
-        except echo_bridge.BridgeError:
-            v = None
-        return v if v is not None else 50
+            nome, v = await echo_bridge.volume(self.echo)
+        except echo_bridge.BridgeError as e:
+            raise UserError(str(e)) from e
+        self.echo = self.echo or nome  # la modifica che segue deve andare all'Echo appena letto
+        return v
 
     async def imposta_volume(self, v: int) -> None:
         try:
@@ -623,6 +625,8 @@ async def musica_controlla(
         if not richiesta.strip():
             raise UserError("Indica il brano da mettere in coda (richiesta).")
         return await L.accoda(richiesta.strip())
+    if azione in ("volume", "alza_volume", "abbassa_volume"):
+        return await _volume(azione, valore)
     if L.backend is None:
         raise UserError("Nessuna riproduzione avviata.")
     if azione == "pausa":
@@ -658,19 +662,32 @@ async def musica_controlla(
             "Riproduzione continua di brani simili " + ("attivata." if L.radio else "disattivata."),
             "Finito questo brano continuo con brani simili." if L.radio else "Finito questo brano mi fermo.",
         )
-    attuale = await L.backend.volume()
-    if azione == "volume":
-        if valore is None:
-            livello = livello_volume(attuale)
-            return rispondi(f"Volume attuale: {livello} su 10 ({attuale}%)", f"Il volume è a {livello}.")
+
+
+async def _volume(azione: str, valore: int | None) -> str:
+    """Il volume è dell'Echo, non della musica: si legge e si cambia anche se non sta suonando niente."""
+    L = LETTORE
+    if L.backend is not None and L.attivo:
+        backend = L.backend
+    else:
+        backend = BackendEcho(echo_bridge.echo_predefinito(), L.yt)
+    attuale = await backend.volume()
+    if azione == "volume" and valore is not None:
         nuovo = percentuale_volume(valore)
+    elif attuale is None:
+        raise UserError("L'Echo non ha comunicato il volume attuale: indica il livello da impostare (da 0 a 10).")
+    elif azione == "volume":
+        livello = livello_volume(attuale)
+        return rispondi(f"Volume attuale: {livello} su 10 ({attuale}%)", f"Il volume è a {livello}.")
     else:
         passo = percentuale_volume(abs(int(valore))) if valore else 10
         nuovo = attuale + passo if azione == "alza_volume" else attuale - passo
     nuovo = max(0, min(100, nuovo))
-    await L.backend.imposta_volume(nuovo)
-    prima, dopo = livello_volume(attuale), livello_volume(nuovo)
-    return rispondi(f"Volume: {prima} → {dopo} su 10 ({attuale}% → {nuovo}%)", f"Volume a {dopo}.")
+    await backend.imposta_volume(nuovo)
+    dopo = livello_volume(nuovo)
+    if attuale is None:
+        return rispondi(f"Volume: {dopo} su 10 ({nuovo}%)", f"Volume a {dopo}.")
+    return rispondi(f"Volume: {livello_volume(attuale)} → {dopo} su 10 ({attuale}% → {nuovo}%)", f"Volume a {dopo}.")
 
 
 def percentuale_volume(valore: int) -> int:
@@ -679,12 +696,9 @@ def percentuale_volume(valore: int) -> int:
     return v * 10 if 0 <= v <= 10 else v
 
 
-def livello_volume(percentuale) -> int | str:
+def livello_volume(percentuale: int) -> int:
     """Volume da dire all'utente, sulla scala 0-10 dell'Echo (20% = 2, 25% = 3)."""
-    try:
-        return int(float(percentuale) / 10 + 0.5)
-    except (TypeError, ValueError):
-        return percentuale
+    return int(percentuale / 10 + 0.5)
 
 
 async def _stato() -> str:
@@ -694,7 +708,7 @@ async def _stato() -> str:
     try:
         st, pos, vol = await asyncio.gather(L.backend.stato(), L.backend.posizione(), L.backend.volume())
     except Exception as e:
-        st, pos, vol = f"sconosciuto ({e})", "", "?"
+        st, pos, vol = f"sconosciuto ({e})", "", None
     nomi = {
         "playing": "in riproduzione",
         "paused": "in pausa",
@@ -702,9 +716,10 @@ async def _stato() -> str:
         "attesa": "in caricamento",
         "altro": "l'Echo riproduce altro",
     }
+    volume = "non noto" if vol is None else f"{livello_volume(vol)} su 10"
     righe = [
         f"{L.corrente.descr()}",
-        f"Stato: {nomi.get(st, st)}{(' · ' + pos) if pos else ''} · volume {livello_volume(vol)} su 10",
+        f"Stato: {nomi.get(st, st)}{(' · ' + pos) if pos else ''} · volume {volume}",
         f"Echo: {L.backend.nome} · radio brani simili: {'sì' if L.radio else 'no'}",
     ]
     prossimi = L.coda[L.indice + 1 : L.indice + 11]

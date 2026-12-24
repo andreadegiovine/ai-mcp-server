@@ -23,6 +23,10 @@ PAROLE_ECHO = ("echo", "alexa", "echo dot", "amazon echo")
 class BridgeError(Exception):
     """Errore restituito dal bridge (HTTP 400 con {"error"}) o bridge non raggiungibile."""
 
+    def __init__(self, messaggio: str, codice: int | None = None) -> None:
+        super().__init__(messaggio)
+        self.codice = codice  # stato HTTP, se il bridge ha risposto
+
 
 def attivo() -> bool:
     return bool(ECHO_BRIDGE_URL)
@@ -59,7 +63,7 @@ async def richiesta(percorso: str, dati: dict | None = None, *, timeout: float =
         corpo = {}
     if r.status_code >= 400:
         errore = corpo.get("error") if isinstance(corpo, dict) else None
-        raise BridgeError(f"bridge Echo: {errore or f'HTTP {r.status_code}'}")
+        raise BridgeError(f"bridge Echo: {errore or f'HTTP {r.status_code}'}", r.status_code)
     return corpo
 
 
@@ -130,13 +134,18 @@ async def imposta_volume(livello: int, echo: str = "") -> None:
         raise BridgeError(f"bridge Echo: {testo or 'set_volume non riuscito'}")
 
 
-async def volume(echo: str) -> int | None:
-    """Volume attuale dell'Echo (0-100) da GET /api/echos."""
-    for e in await elenco_echo():
-        if not echo or e.get("name") == echo:
-            v = e.get("volume")
-            if v is None:
-                return None
-            v = float(v)
-            return int(round(v * 100)) if v <= 1 else int(round(v))
-    return None
+async def volume(echo: str = "") -> tuple[str, int | None]:
+    """(nome dell'Echo, volume 0-100). 'echo' vuoto = quello dell'ultima richiesta vocale; None se non è noto."""
+    try:
+        r = await richiesta("/api/volume", {"echo": echo}, metodo="GET")
+        v = r.get("volume")
+        return r.get("echo") or echo, None if v is None else int(round(float(v)))
+    except BridgeError as e:
+        if e.codice not in (404, 405):
+            raise
+    # bridge precedente a /api/volume: l'elenco non dice qual è l'ultimo Echo usato, quindi senza nome serve che sia uno
+    echos = [e for e in await elenco_echo() if not echo or e.get("name") == echo]
+    if len(echos) != 1:
+        return echo, None
+    v = echos[0].get("volume")
+    return echos[0].get("name") or echo, None if v is None else int(round(float(v) * 100))

@@ -657,6 +657,9 @@ BRIDGE = {
     "notifies": [],
     "music": {"state": "idle", "url": "", "title": "", "start": 0.0, "headers": {}},
     "volume": 0.4,
+    "volume_camera": 0.3,
+    "ultimo": "Echo Cucina",  # Echo dell'ultima richiesta vocale
+    "api_volume": True,  # False = bridge precedente a /api/volume
     "sleep": None,
     "dnd": False,
 }
@@ -672,8 +675,9 @@ def _bridge_mcp():
     @m.tool()
     async def set_volume(level: int, echo: str = "") -> dict:
         BRIDGE["calls"].append(("set_volume", {"level": level, "echo": echo}))
-        BRIDGE["volume"] = level / 100
-        return {"echo": ECHO_NOME, "volume": level}
+        nome = echo or BRIDGE["ultimo"]
+        BRIDGE["volume" if nome == ECHO_NOME else "volume_camera"] = level / 100
+        return {"echo": nome, "volume": level}
 
     async def leggi(req):
         if req.headers.get("authorization") != f"Bearer {BRIDGE_TOKEN}":
@@ -706,10 +710,21 @@ def _bridge_mcp():
                     "node": "echo-camera",
                     "address": "192.168.1.51",
                     "connected": True,
-                    "volume": 0.3,
+                    "volume": BRIDGE["volume_camera"],
                 },
             ]
         )
+
+    @m.custom_route("/api/volume", methods=["GET"])
+    async def volume(req):
+        b = await leggi(req)
+        if b is None:
+            return errore("unauthorized", 401)
+        if not BRIDGE["api_volume"]:
+            return Response("Not Found", status_code=404)
+        nome = b.get("echo") or BRIDGE["ultimo"]
+        v = BRIDGE["volume" if nome == ECHO_NOME else "volume_camera"]
+        return JSONResponse({"echo": nome, "volume": None if v is None else round(v * 100)})
 
     @m.custom_route("/api/announce", methods=["POST"])
     async def announce(req):

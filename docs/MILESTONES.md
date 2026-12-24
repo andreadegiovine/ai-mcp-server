@@ -6,6 +6,20 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-24 · Volume dell'Echo anche senza musica
+
+### Problemi trovati
+- `musica_controlla` rifiutava il volume («Nessuna riproduzione avviata») se il server non aveva avviato la musica dall'ultimo riavvio
+- con il volume non leggibile il server lo dava per 50%: "alza" poteva partire da un valore sbagliato
+
+### Attività svolte
+- ✅ `volume`, `alza_volume` e `abbassa_volume` funzionano sempre: sull'Echo che suona, altrimenti su quello della richiesta
+- ✅ volume letto da `GET /api/volume` del bridge, che conosce l'ultimo Echo usato; con un bridge precedente si ripiega su `GET /api/echos`
+- ✅ volume non noto: errore chiaro invece del 50% presunto; un livello preciso si imposta comunque
+- ✅ test (433 controlli), README
+
+---
+
 ## 2026-12-22 · Musica più veloce e risposte brevi
 
 ### Problemi trovati

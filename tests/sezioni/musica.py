@@ -18,6 +18,33 @@ async def esegui(k):
     sezione("musica")
     B = mocks.BRIDGE
     YT = t_musica.LETTORE.yt
+    # il volume è dell'Echo: funziona anche se dall'avvio del server non è mai partita la musica
+    check("volume: nessuna musica ancora avviata", t_musica.LETTORE.backend is None, t_musica.LETTORE.backend)
+    B["ultimo"] = "Echo Camera"
+    t = testo(await call("musica_controlla", azione="volume"))
+    check("volume senza musica: letto dall'Echo che ha ricevuto la richiesta", "Il volume è a 3." in t, t)
+    t = testo(await call("musica_controlla", azione="alza_volume", valore=2))
+    vol = [c[1] for c in B["calls"] if c[0] == "set_volume"]
+    check(
+        "volume senza musica: alzato sullo stesso Echo",
+        "(30% → 50%)" in t and vol and vol[-1] == {"level": 50, "echo": "Echo Camera"},
+        (t, vol),
+    )
+    B["volume_camera"] = None
+    n = len(vol)
+    t = testo(await call("musica_controlla", azione="alza_volume"))
+    vol = [c[1] for c in B["calls"] if c[0] == "set_volume"]
+    check("volume non noto: niente modifiche a caso", "non ha comunicato" in t and len(vol) == n, (t, vol))
+    t = testo(await call("musica_controlla", azione="volume", valore=3))
+    check("volume non noto: il livello esatto si imposta lo stesso", "Volume a 3." in t, t)
+    B["ultimo"], B["api_volume"] = "Echo Cucina", False
+    t = testo(await call("musica_controlla", azione="volume"))
+    check("bridge senza /api/volume e più Echo: non ne sceglie uno a caso", "non ha comunicato" in t, t)
+    nome_v = await t_musica.echo_bridge.volume("Echo Camera")
+    check("bridge senza /api/volume: volume dall'elenco degli Echo", nome_v == ("Echo Camera", 30), nome_v)
+    B["api_volume"] = True
+    t = testo(await call("musica_controlla", azione="pausa"))
+    check("pausa senza musica: errore chiaro", "Nessuna riproduzione avviata" in t, t)
     t = testo(await call("musica_riproduci", richiesta="queen"))
     check("musica sull'Echo dell'ultima richiesta", "Echo Cucina" in t, t)
     check(
@@ -74,8 +101,7 @@ async def esegui(k):
         and t_musica.percentuale_volume(10) == 100
         and t_musica.percentuale_volume(11) == 11
         and t_musica.livello_volume(25) == 3
-        and t_musica.livello_volume(24) == 2
-        and t_musica.livello_volume("?") == "?",
+        and t_musica.livello_volume(24) == 2,
     )
     t = testo(await call("musica_controlla", azione="spegni_tra", valore=30))
     check("spegnimento programmato", "30 min" in t and B["sleep"] == 30, (t, B["sleep"]))
@@ -91,6 +117,10 @@ async def esegui(k):
     check("in pausa niente avanzamento", B["music"]["url"].endswith("AAAAAAAAAAA.m4a"), B["music"])
     t = testo(await call("musica_controlla", azione="stop"))
     check("stop sull'Echo", "interrotta" in t and "Musica fermata." in t and B["music"]["state"] == "idle", t)
+    B["ultimo"] = "Echo Camera"
+    t = testo(await call("musica_controlla", azione="volume"))
+    check("volume a musica ferma: Echo della richiesta, non quello della musica", "(30%)" in t, t)
+    B["ultimo"] = "Echo Cucina"
     cerche = sum(1 for c in YT.chiamate if c == ("cerca", "Queen"))
     stream = sum(1 for c in YT.chiamate if c == ("stream", "AAAAAAAAAAA"))
     t = testo(await call("musica_riproduci", richiesta="Queen", echo="camera", simili=False))
