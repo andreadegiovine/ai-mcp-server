@@ -6,6 +6,25 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-24 · Spegnimento programmato della musica e dati per gli Echo con schermo
+
+### Problemi trovati
+- allo scadere dello spegnimento programmato il bridge fermava la musica, ma il server credeva finito il brano e faceva partire il successivo
+- l'Echo Show sa mostrare copertina, titolo, artista e tempo, ma riceveva solo l'audio
+
+### Attività svolte
+- ✅ il brano successivo parte solo se quello in corso è finito o non si apre (`reason` del bridge); se la musica è stata fermata la coda si chiude
+- ✅ brano che non si apre: saltato subito invece che dopo 45 secondi, coda chiusa dopo 3 di fila
+- ✅ stato del bridge letto solo quando non sta partendo un altro brano
+- ✅ `play` con `artist`, `album`, `duration` e `image`; `title` è il solo titolo, senza etichette; logo della stazione per la radio (scartato se punta a un indirizzo privato)
+- ✅ test (441 controlli), README
+
+### Prossimi passi
+- ⏳ ai-echo-dot-bridge: passare questi dati allo schermo dell'Echo (metadati e copertina Sendspin), spostamento nel brano
+- 💡 tasti precedente e successivo sullo schermo: serve un indirizzo che riceva gli eventi del bridge
+
+---
+
 ## 2026-12-24 · Volume dell'Echo anche senza musica
 
 ### Problemi trovati

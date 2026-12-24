@@ -39,6 +39,14 @@ async def esegui(k):
         "In onda Radio Prova Jazz" in t and play["live"] is True and play["url"].endswith("/flusso-jazz"),
         (t, play),
     )
+    check("radio: logo della stazione per gli Echo con schermo", play.get("image", "").endswith("/logo.png"), play)
+    await call("radio", nome="logo privato", echo="cucina")
+    play = [c[1] for c in B["calls"] if c[0] == "music" and c[1].get("action") == "play"][-1]
+    check(
+        "radio: logo su indirizzo privato scartato, la radio parte lo stesso",
+        play["url"].endswith("/flusso-logo") and "image" not in play,
+        play,
+    )
     t = testo(await call("radio", azione="stop"))
     check("radio: stop", "spenta" in t and B["music"]["state"] == "idle", t)
     check(

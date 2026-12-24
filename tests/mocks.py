@@ -600,6 +600,9 @@ async def nav_chi(req):
 
 async def stazioni_radio(req):
     nome = req.query_params.get("name", "").lower()
+    if nome == "logo privato":
+        stazione = {"name": "Logo privato", "url_resolved": "http://127.0.0.1:18080/flusso-logo"}
+        return JSONResponse([{**stazione, "favicon": "http://192.168.1.1/logo.png"}])
     tutte = [
         {"name": "Radio Prova", "url_resolved": "http://192.168.1.50/flusso", "countrycode": "IT", "country": "Italy"},
         {
@@ -611,6 +614,7 @@ async def stazioni_radio(req):
         {
             "name": "Radio Prova Jazz",
             "url_resolved": "http://127.0.0.1:18080/flusso-jazz",
+            "favicon": "http://127.0.0.1:18080/logo.png",
             "countrycode": "US",
             "country": "USA",
             "tags": "jazz",
@@ -661,6 +665,7 @@ BRIDGE = {
     "ultimo": "Echo Cucina",  # Echo dell'ultima richiesta vocale
     "api_volume": True,  # False = bridge precedente a /api/volume
     "sleep": None,
+    "guasti": set(),  # URL audio che il bridge non riesce ad aprire
     "dnd": False,
 }
 BRIDGE_TOKEN = "bridge-token"
@@ -807,10 +812,13 @@ def _bridge_mcp():
     def stato_musica():
         mu = BRIDGE["music"]
         if mu["state"] == "playing" and time.time() - mu["start"] > 5:  # ogni brano dura 5 s
-            mu["state"] = "idle"
+            mu["state"], mu["reason"] = "idle", "finished"
+        if mu["state"] == "playing" and mu["url"] in BRIDGE["guasti"]:
+            mu["state"], mu["reason"] = "idle", "error"
         sl = BRIDGE["sleep"]
         return {
             "state": mu["state"],
+            **({"reason": mu.get("reason")} if mu["state"] == "idle" else {}),
             "title": mu["title"],
             "url": mu["url"],
             "position": round(time.time() - mu["start"]) if mu["state"] != "idle" else 0,
@@ -841,7 +849,7 @@ def _bridge_mcp():
         elif azione == "resume":
             mu["state"], mu["start"] = "playing", time.time()
         elif azione == "stop":
-            mu["state"] = "idle"
+            mu["state"], mu["reason"] = "idle", "stopped"
         elif azione == "sleep":
             BRIDGE["sleep"] = float(b.get("minutes") or 0) or None
         return risposta(stato_musica())

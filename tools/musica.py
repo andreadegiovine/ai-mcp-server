@@ -55,8 +55,27 @@ def rispondi(dettagli: str, frase: str, *, se: str = "") -> str:
 
 def nome_brano(b: "Brano") -> str:
     """Titolo da dire a voce: senza etichette come "(Official Video)", con l'artista se c'è."""
-    titolo = _RE_ETICHETTE.sub("", b.titolo).strip(" -–|") or b.titolo
+    titolo = titolo_pulito(b.titolo)
     return f"{titolo} di {b.artista}" if b.artista and normalizza(b.artista) not in normalizza(titolo) else titolo
+
+
+def titolo_pulito(titolo: str) -> str:
+    """Titolo senza etichette come "(Official Video)"."""
+    return _RE_ETICHETTE.sub("", titolo).strip(" -–|") or titolo
+
+
+def _copertina(miniature: list | None) -> str:
+    """URL della miniatura più grande; quelle di YouTube Music (es. ...=w60-h60-l90-rj) si chiedono a 544 px."""
+    valide = [m for m in miniature or [] if isinstance(m, dict) and m.get("url")]
+    if not valide:
+        return ""
+    url = max(valide, key=lambda m: m.get("width") or 0)["url"]
+    return re.sub(r"=w\d+-h\d+", "=w544-h544", url) if "googleusercontent.com/" in url else url
+
+
+def _album(item: dict) -> str:
+    album = item.get("album")
+    return (album.get("name") or "") if isinstance(album, dict) else ""
 
 
 def _scadenza_audio(url: str) -> float:
@@ -75,6 +94,8 @@ class Brano:
     titolo: str
     artista: str = ""
     durata: str = ""
+    album: str = ""
+    copertina: str = ""
 
     @property
     def url(self) -> str:
@@ -153,7 +174,14 @@ class YouTube:
                     res = [r for r in ytm.search(query, filter=filtro, limit=n) if r.get("videoId")]
                     if res:
                         return [
-                            Brano(r["videoId"], r.get("title", ""), self._artisti(r), r.get("duration") or "")
+                            Brano(
+                                r["videoId"],
+                                r.get("title", ""),
+                                self._artisti(r),
+                                r.get("duration") or "",
+                                _album(r),
+                                _copertina(r.get("thumbnails")),
+                            )
                             for r in res[:n]
                         ]
                 except Exception as e:
@@ -177,7 +205,14 @@ class YouTube:
             try:
                 res = ytm.get_watch_playlist(videoId=video_id, radio=True, limit=n)
                 brani = [
-                    Brano(t["videoId"], t.get("title", ""), self._artisti(t), t.get("length") or "")
+                    Brano(
+                        t["videoId"],
+                        t.get("title", ""),
+                        self._artisti(t),
+                        t.get("length") or "",
+                        _album(t),
+                        _copertina(t.get("thumbnail")),
+                    )
                     for t in res.get("tracks", [])
                     if t.get("videoId")
                 ]
@@ -200,6 +235,9 @@ class YouTube:
             "url": info["url"],
             "titolo": info.get("title", ""),
             "headers": info.get("http_headers") or {},
+            "durata": info.get("duration") or 0,
+            "album": info.get("album") or "",
+            "copertina": info.get("thumbnail") or "",
         }
 
 
@@ -222,11 +260,24 @@ class BackendEcho:
             raise UserError(str(e)) from e
 
     async def riproduci(self, brano: Brano, info: dict) -> None:
-        """Manda al bridge l'audio del brano (info: url e intestazioni, da LettoreMusicale.audio)."""
+        """Manda al bridge l'audio del brano (info: da LettoreMusicale.audio) e ciò che gli Echo con schermo mostrano.
+
+        Un bridge che non conosce artist, album, duration e image li ignora."""
         self._url_corrente = info["url"]
-        titolo = f"{brano.titolo} di {brano.artista}" if brano.artista else brano.titolo
+        schermo = {
+            "artist": brano.artista,
+            "album": brano.album or info.get("album"),
+            "duration": info.get("durata"),
+            "image": brano.copertina or info.get("copertina"),
+        }
         avanza(f"Avvio la riproduzione su {self.nome}")
-        r = await self._musica("play", url=info["url"], headers=info.get("headers") or {}, title=titolo)
+        r = await self._musica(
+            "play",
+            url=info["url"],
+            headers=info.get("headers") or {},
+            title=titolo_pulito(brano.titolo),
+            **{k: v for k, v in schermo.items() if v},
+        )
         if not self.echo and r.get("echo"):
             self.echo = r["echo"]  # i comandi successivi vanno allo stesso Echo
 
@@ -234,8 +285,12 @@ class BackendEcho:
         return await self._musica("status")
 
     async def stato(self) -> str:
+        """playing, paused, attesa, altro; a musica ferma: finito, errore, fermato (idle = non lo dice)."""
         s = await self._stato()
         st = s.get("state", "")
+        if st == "idle" and "reason" in s:
+            # "fermato" anche senza motivo: solo la fine del brano (o un brano guasto) fa partire il successivo
+            return {"finished": "finito", "error": "errore"}.get(s["reason"], "fermato")
         if st == "playing" and s.get("url") and self._url_corrente and s["url"] != self._url_corrente:
             return "altro"
         if st == "interrupted":  # in pausa per la voce o un annuncio: riprende da sola
@@ -515,39 +570,44 @@ class LettoreMusicale:
         while True:
             try:
                 await asyncio.sleep(2)
-                if not self.attivo or self.backend is None:
-                    continue
-                st = await self.backend.stato()
-                if st == "playing":
-                    self._visto_play = True
-                    self._fallimenti = 0
-                    continue
-                if st == "altro":
-                    logger.info("[musica] l'Echo sta riproducendo altro: interrompo la coda")
-                    self.attivo = False
-                    continue
-                if st != "idle":
-                    continue
-                trascorso = time.monotonic() - self._avvio
-                if not self._visto_play and trascorso < MUSIC_START_TIMEOUT:
-                    continue
-                if not self._visto_play:
-                    if self.corrente is not None:  # l'audio ricavato non si apre (es. scaduto): non riusarlo
-                        self._cache_audio.pop(self.corrente.video_id, None)
-                    self._fallimenti += 1
-                    logger.warning(f"[musica] il brano non è partito ({self._fallimenti}/3)")
-                    if self._fallimenti >= 3:
-                        self.attivo = False
-                        continue
-                async with self._lock:
-                    if self.attivo:
-                        msg = await self.successivo()
-                        logger.info(f"[musica] {msg}")
+                if self.attivo and self.backend is not None:
+                    async with self._lock:  # mai mentre parte un altro brano: lo stato sarebbe del precedente
+                        if self.attivo:
+                            await self._controlla_avanzamento()
             except asyncio.CancelledError:
                 return
             except Exception as e:
                 logger.warning(f"[musica] errore nel monitor: {e}")
                 await asyncio.sleep(5)
+
+    async def _controlla_avanzamento(self) -> None:
+        """Passa al brano successivo se quello in corso è finito o non si apre; se è stato fermato, chiude la coda."""
+        st = await self.backend.stato()
+        trascorso = time.monotonic() - self._avvio
+        if st == "playing":
+            self._visto_play = True
+            if trascorso > 15:  # il bridge dice "playing" anche mentre apre una sorgente che poi non va
+                self._fallimenti = 0
+            return
+        if st in ("altro", "fermato"):  # fermato: spegnimento programmato o stop, la musica non deve ripartire da sola
+            perche = "l'Echo sta riproducendo altro" if st == "altro" else "riproduzione fermata sull'Echo"
+            logger.info(f"[musica] {perche}: interrompo la coda")
+            self.attivo = False
+            return
+        if st not in ("idle", "finito", "errore"):
+            return
+        if st == "errore" or (st == "idle" and not self._visto_play):
+            if st == "idle" and trascorso < MUSIC_START_TIMEOUT:
+                return
+            if self.corrente is not None:  # l'audio ricavato non si apre (es. scaduto): non riusarlo
+                self._cache_audio.pop(self.corrente.video_id, None)
+            self._fallimenti += 1
+            logger.warning(f"[musica] il brano non è riproducibile ({self._fallimenti}/3)")
+            if self._fallimenti >= 3:
+                self.attivo = False
+                return
+        msg = await self.successivo()
+        logger.info(f"[musica] {msg}")
 
 
 LETTORE = LettoreMusicale()
@@ -713,6 +773,9 @@ async def _stato() -> str:
         "playing": "in riproduzione",
         "paused": "in pausa",
         "idle": "fermo",
+        "finito": "fermo",
+        "errore": "fermo",
+        "fermato": "fermo",
         "attesa": "in caricamento",
         "altro": "l'Echo riproduce altro",
     }

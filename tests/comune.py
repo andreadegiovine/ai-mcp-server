@@ -102,7 +102,14 @@ class FakeYT:
     def cerca(self, q, n=5):
         self.chiamate.append(("cerca", q))
         return [
-            t_musica.Brano("AAAAAAAAAAA", "Bohemian Rhapsody", "Queen", "5:55"),
+            t_musica.Brano(
+                "AAAAAAAAAAA",
+                "Bohemian Rhapsody (Official Video)",
+                "Queen",
+                "5:55",
+                "A Night at the Opera",
+                "https://img.example/opera.jpg",
+            ),
             t_musica.Brano("ZZZZZZZZZZZ", "Altro", "X"),
         ]
 
@@ -114,7 +121,13 @@ class FakeYT:
 
     def stream(self, vid):
         self.chiamate.append(("stream", vid))
-        return {"url": f"http://cdn.example/{vid}.m4a", "titolo": vid, "thumb": "", "headers": {"User-Agent": "yt"}}
+        return {
+            "url": f"http://cdn.example/{vid}.m4a",
+            "titolo": vid,
+            "headers": {"User-Agent": "yt"},
+            "durata": 355,
+            "copertina": f"https://img.example/{vid}.jpg",
+        }
 
 
 t_musica.LETTORE.yt = FakeYT()

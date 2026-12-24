@@ -58,7 +58,13 @@ async def esegui(k):
         play
         and play[-1]["url"] == "http://cdn.example/AAAAAAAAAAA.m4a"
         and play[-1]["headers"] == {"User-Agent": "yt"}
-        and play[-1]["title"] == "Bohemian Rhapsody di Queen",
+        and play[-1]["title"] == "Bohemian Rhapsody",
+        play[-1:],
+    )
+    check(
+        "play con artista, album, durata e copertina per gli Echo con schermo",
+        (play[-1].get("artist"), play[-1].get("album"), play[-1].get("duration"), play[-1].get("image"))
+        == ("Queen", "A Night at the Opera", 355, "https://img.example/opera.jpg"),
         play[-1:],
     )
     await asyncio.sleep(2.5)
@@ -78,6 +84,11 @@ async def esegui(k):
     check(
         "brano successivo all'idle, sullo stesso Echo",
         play[-1]["url"] == "http://cdn.example/BBBBBBBBBBB.m4a" and play[-1]["echo"] == "Echo Cucina",
+        play[-1:],
+    )
+    check(
+        "copertina di yt-dlp se la ricerca non la dà, niente campi vuoti",
+        play[-1].get("image") == "https://img.example/BBBBBBBBBBB.jpg" and "album" not in play[-1],
         play[-1:],
     )
     t = testo(await call("musica_controlla", azione="volume"))
@@ -132,6 +143,50 @@ async def esegui(k):
         YT.chiamate[-5:],
     )
     await call("musica_controlla", azione="stop")
+    # spegnimento programmato: il bridge ferma da solo la musica (idle, reason "stopped") e la coda non deve ripartire
+    L = t_musica.LETTORE
+
+    def avvii():
+        return [c[1]["url"][-15:-4] for c in B["calls"] if c[0] == "music" and c[1].get("action") == "play"]
+
+    await call("musica_riproduci", richiesta="queen")
+    await asyncio.sleep(2.5)
+    n = len(avvii())
+    B["music"].update(state="idle", reason="stopped")
+    await asyncio.sleep(4.5)
+    check(
+        "musica fermata dallo spegnimento programmato: non riparte",
+        len(avvii()) == n and not L.attivo and B["music"]["state"] == "idle",
+        (avvii()[n:], L.attivo),
+    )
+    B["guasti"] = {f"http://cdn.example/{v * 11}.m4a" for v in "ABCD"}
+    await call("musica_riproduci", richiesta="queen")
+    await asyncio.sleep(7)
+    check(
+        "brani che non si aprono: saltati subito, coda chiusa dopo 3 di fila",
+        avvii()[n:] == ["A" * 11, "B" * 11, "C" * 11] and not L.attivo,
+        (avvii()[n:], L.attivo),
+    )
+    B["guasti"] = set()
+    stati = {}
+    for nome, corpo in {
+        "bridge precedente": {"state": "idle"},
+        "finito": {"state": "idle", "reason": "finished"},
+        "senza motivo": {"state": "idle", "reason": None},
+        "pausa": {"state": "paused", "paused_by": "echo"},
+    }.items():
+        finto = t_musica.BackendEcho("Echo Cucina", YT)
+
+        async def _stato(corpo=corpo):
+            return corpo
+
+        finto._stato = _stato
+        stati[nome] = await finto.stato()
+    check(
+        "stato del bridge: motivo dello stop, anche con un bridge che non lo dice",
+        stati == {"bridge precedente": "idle", "finito": "finito", "senza motivo": "fermato", "pausa": "paused"},
+        stati,
+    )
     t = testo(await call("musica_riproduci", richiesta="x", echo="bagno"))
     check("Echo inesistente", "Nessun Echo" in t and "Echo Cucina" in t, t)
 
@@ -143,6 +198,20 @@ async def esegui(k):
         == "Queen - Bohemian Rhapsody"
         and t_musica.nome_brano(B_("x", "Volare [Lyric Video]", "Modugno")) == "Volare di Modugno",
         t_musica.nome_brano(B_("x", "Queen - Bohemian Rhapsody (Official Video Remastered)", "Queen")),
+    )
+    grande = "https://lh3.googleusercontent.com/abc=w544-h544-l90-rj"
+    check(
+        "musica: copertina più grande, a 544 px se di YouTube Music",
+        t_musica._copertina(
+            [
+                {"url": "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj", "width": 60},
+                {"url": "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", "width": 120},
+            ]
+        )
+        == grande
+        and t_musica._copertina([{"url": "https://i.ytimg.com/vi/x/hq720.jpg?sqp=1", "width": 400}])
+        == "https://i.ytimg.com/vi/x/hq720.jpg?sqp=1"
+        and t_musica._copertina(None) == "",
     )
     adesso = time.time()
     scade = t_musica._scadenza_audio(f"https://rr1.googlevideo.com/videoplayback?expire={int(adesso + 3600)}&x=1")
