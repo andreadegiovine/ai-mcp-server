@@ -13,6 +13,7 @@ from mcp.server.fastmcp import Context
 
 from nucleo import echo_bridge
 from nucleo.avanzamento import avanza
+from nucleo.brani_locali import BRANI
 from nucleo.configurazione import DATA_DIR, env_bool, env_int, logger
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import fmt_durata, normalizza
@@ -31,6 +32,8 @@ except ImportError:  # pragma: no cover
 MUSIC_START_TIMEOUT = env_int("MUSIC_START_TIMEOUT", 45)
 # risultati delle ricerche riusati per qualche ora (la stessa richiesta parte subito); 0 = nessuna cache
 MUSICA_CACHE_ORE = env_int("MUSICA_CACHE_ORE", 6)
+# secondi entro i quali il bridge deve cominciare a leggere un brano scaricato su questo server
+ATTESA_LETTURA = 8
 # cache di yt-dlp (player di YouTube e soluzione della firma): senza, ogni brano li ricalcola
 _CARTELLA_CACHE_YTDLP = DATA_DIR / "cache" / "yt-dlp"
 
@@ -238,6 +241,8 @@ class YouTube:
             "durata": info.get("duration") or 0,
             "album": info.get("album") or "",
             "copertina": info.get("thumbnail") or "",
+            # un solo file: non i manifest né le dirette, che non hanno una fine
+            "scaricabile": info.get("protocol") in ("http", "https") and not info.get("is_live"),
         }
 
 
@@ -259,11 +264,12 @@ class BackendEcho:
         except echo_bridge.BridgeError as e:
             raise UserError(str(e)) from e
 
-    async def riproduci(self, brano: Brano, info: dict) -> None:
+    async def riproduci(self, brano: Brano, info: dict, locale: str | None = None) -> None:
         """Manda al bridge l'audio del brano (info: da LettoreMusicale.audio) e ciò che gli Echo con schermo mostrano.
 
+        locale: indirizzo su questo server, se il brano viene scaricato (vedi nucleo/brani_locali.py).
         Un bridge che non conosce artist, album, duration e image li ignora."""
-        self._url_corrente = info["url"]
+        self._url_corrente = locale or info["url"]
         schermo = {
             "artist": brano.artista,
             "album": brano.album or info.get("album"),
@@ -273,8 +279,8 @@ class BackendEcho:
         avanza(f"Avvio la riproduzione su {self.nome}")
         r = await self._musica(
             "play",
-            url=info["url"],
-            headers=info.get("headers") or {},
+            url=self._url_corrente,
+            headers={} if locale else info.get("headers") or {},
             title=titolo_pulito(brano.titolo),
             **{k: v for k, v in schermo.items() if v},
         )
@@ -355,6 +361,8 @@ class LettoreMusicale:
         self._cache_ricerche: dict[tuple[str, int], tuple[float, list[Brano]]] = {}
         self._cache_audio: dict[str, tuple[float, dict]] = {}
         self._preparazione: asyncio.Task | None = None
+        self._in_preparazione = ""  # id del brano
+        self._locale = False  # il brano in corso è servito da questo server
         self._preriscaldo: asyncio.Task | None = None
 
     async def trova(self, richiesta: str, n: int) -> list[Brano]:
@@ -381,22 +389,40 @@ class LettoreMusicale:
         self._cache_audio[brano.video_id] = (_scadenza_audio(info.get("url", "")), info)
         return info, False
 
+    @property
+    def _prossimo(self) -> Brano | None:
+        return self.coda[self.indice + 1] if 0 <= self.indice + 1 < len(self.coda) else None
+
     def _prepara_prossimo(self) -> None:
-        """Ricava in anticipo l'audio del brano successivo: il passaggio al prossimo diventa quasi immediato."""
-        if self._preparazione is not None and not self._preparazione.done():
+        """Ricava in anticipo l'audio del brano successivo e lo scarica appena quello in corso è completo."""
+        attuale, prossimo = self.corrente, self._prossimo
+        if attuale is None or prossimo is None:
             return
-        prossimo = self.coda[self.indice + 1] if 0 <= self.indice + 1 < len(self.coda) else None
-        voce = self._cache_audio.get(prossimo.video_id) if prossimo else None
-        if prossimo is None or (voce and voce[0] > time.time()):
+        if self._preparazione is not None and not self._preparazione.done():
+            if self._in_preparazione == prossimo.video_id:
+                return
+            self._preparazione.cancel()  # la coda è cambiata
+        voce = self._cache_audio.get(prossimo.video_id)
+        if voce and voce[0] > time.time() and (not BRANI.attivo or prossimo.video_id in BRANI):
             return
 
         async def prepara() -> None:
             try:
-                await self.audio(prossimo)
+                info, _ = await self.audio(prossimo)
+                if BRANI.attivo:
+                    await BRANI.attendi(attuale.video_id)
+                    if self.attivo:
+                        self._cancella_altri()
+                        await BRANI.apri(prossimo.video_id, info)
             except Exception as e:
                 logger.info(f"[musica] brano successivo non preparato: {e}")
 
+        self._in_preparazione = prossimo.video_id
         self._preparazione = asyncio.get_running_loop().create_task(prepara())
+
+    def _cancella_altri(self) -> None:
+        """Sul disco restano solo il brano in corso e il successivo."""
+        BRANI.tieni(b.video_id for b in (self.corrente, self._prossimo) if b is not None)
 
     @property
     def corrente(self) -> Brano | None:
@@ -415,6 +441,7 @@ class LettoreMusicale:
     async def chiudi(self) -> None:
         if self._monitor:
             self._monitor.cancel()
+        BRANI.chiudi()
 
     async def risolvi_echo(self, echo: str) -> BackendEcho:
         """Backend per l'Echo indicato ('' o 'echo' = quello che ha ricevuto l'ultima richiesta vocale)."""
@@ -453,18 +480,22 @@ class LettoreMusicale:
         t0 = time.monotonic()
         avanza("Preparo lo streaming del brano")
         info, da_cache = await self.audio(brano)
+        locale = await BRANI.apri(brano.video_id, info)
+        self._locale = locale is not None
         t1 = time.monotonic()
         self.attivo = True
         self._avvio = time.monotonic()
         self._visto_play = False
         logger.info(f"[musica] riproduco {brano.descr()} su {self.backend.nome}")
-        await self.backend.riproduci(brano, info)
+        await self.backend.riproduci(brano, info, locale)
         t2 = time.monotonic()
         logger.info(
             f"[musica] tempi: {f'ricerca {ricerca:.1f}s, ' if inizio is not None else ''}"
             f"indirizzo audio {t1 - t0:.1f}s{' (cache)' if da_cache else ''}, avvio sul bridge {t2 - t1:.1f}s"
+            f"{', audio in rete locale' if locale else ''}"
             + (f", totale {t2 - inizio:.1f}s" if inizio is not None else "")
         )
+        self._cancella_altri()
         self._prepara_prossimo()
 
     async def _estendi_coda(self) -> None:
@@ -574,6 +605,11 @@ class LettoreMusicale:
                     async with self._lock:  # mai mentre parte un altro brano: lo stato sarebbe del precedente
                         if self.attivo:
                             await self._controlla_avanzamento()
+                BRANI.pulisci()
+                if not self.attivo and len(BRANI):  # musica finita o fermata: i file non servono più
+                    async with self._lock:
+                        if not self.attivo:
+                            BRANI.tieni(())
             except asyncio.CancelledError:
                 return
             except Exception as e:
@@ -584,6 +620,19 @@ class LettoreMusicale:
         """Passa al brano successivo se quello in corso è finito o non si apre; se è stato fermato, chiude la coda."""
         st = await self.backend.stato()
         trascorso = time.monotonic() - self._avvio
+        if (
+            self._locale
+            and self.corrente is not None
+            and not BRANI.letture(self.corrente.video_id)
+            and (st == "errore" or (st in ("playing", "idle") and trascorso > ATTESA_LETTURA))
+        ):
+            logger.warning(
+                "[musica] il bridge non legge i brani da questo server (firewall? vedi MUSICA_URL_LOCALE): "
+                "uso l'indirizzo di YouTube"
+            )
+            BRANI.sospendi()
+            await self._avvia_corrente()
+            return
         if st == "playing":
             self._visto_play = True
             if trascorso > 15:  # il bridge dice "playing" anche mentre apre una sorgente che poi non va
@@ -601,6 +650,7 @@ class LettoreMusicale:
                 return
             if self.corrente is not None:  # l'audio ricavato non si apre (es. scaduto): non riusarlo
                 self._cache_audio.pop(self.corrente.video_id, None)
+                BRANI.scarta(self.corrente.video_id)
             self._fallimenti += 1
             logger.warning(f"[musica] il brano non è riproducibile ({self._fallimenti}/3)")
             if self._fallimenti >= 3:

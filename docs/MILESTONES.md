@@ -6,6 +6,24 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-25 · Brani scaricati sul server e serviti al bridge in rete locale
+
+### Problema
+- il bridge leggeva l'audio da YouTube al ritmo della riproduzione, con circa un secondo di margine: un rallentamento di internet si sentiva
+
+### Attività svolte
+- ✅ `nucleo/brani_locali.py`: download a blocchi con ripresa, brano leggibile mentre si scarica, letture lontane prese dalla sorgente
+- ✅ brano successivo scaricato appena è completo quello in corso; sul disco restano solo questi due
+- ✅ rotta `/musica/<token>` senza chiave API, protetta da un codice casuale
+- ✅ ritorno automatico all'indirizzo di YouTube se il brano non si può scaricare o se il bridge non raggiunge il server
+- ✅ arresto del server entro pochi secondi anche con un brano in corso
+- ✅ `MUSICA_DOWNLOAD`, `MUSICA_URL_LOCALE`, `MUSICA_MAX_MB`; test (469 controlli, nuova area `musica_locale`), README
+
+### Prossimi passi
+- ⏳ prova con YouTube e con l'Echo veri
+
+---
+
 ## 2026-12-24 · Spegnimento programmato della musica e dati per gli Echo con schermo
 
 ### Problemi trovati

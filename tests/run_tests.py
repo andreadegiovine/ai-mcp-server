@@ -61,6 +61,7 @@ IN_SESSIONE = [
     "timer",
     "echo_bridge",
     "musica",
+    "musica_locale",
     "annunci_radio",
     "echo_fine_processi",
     "posta_riepilogo",

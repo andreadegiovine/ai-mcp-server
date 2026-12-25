@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 from nucleo import echo_bridge, manutenzione, sandbox
+from nucleo.brani_locali import BRANI, PREFISSO_MUSICA
 from nucleo.browser import BROWSER
 from nucleo.configurazione import (
     DATA_DIR,
@@ -76,18 +77,19 @@ async def health(request):
 
 
 class ApiKeyMiddleware:
-    """Richiede 'Authorization: Bearer <MCP_API_KEY>' (o header X-API-Key), tranne su /health e sui link firmati."""
+    """Richiede 'Authorization: Bearer <MCP_API_KEY>' (o header X-API-Key), tranne su /health, link firmati e brani."""
 
     def __init__(self, app, chiave: str) -> None:
         self.app = app
         self.chiave = chiave.encode()
 
     async def __call__(self, scope, receive, send):
-        # /health e i link firmati ai file (/file/...) non richiedono la chiave: un tag <img> non può inviarla
+        # /health e i link firmati ai file (/file/...) non richiedono la chiave: un tag <img> non può inviarla.
+        # Nemmeno il bridge Echo ce l'ha: i brani (/musica/...) sono protetti dal token casuale nel percorso
         if (
             scope["type"] == "http"
             and scope.get("path") != "/health"
-            and not scope.get("path", "").startswith(PREFISSO_ROTTA)
+            and not scope.get("path", "").startswith((PREFISSO_ROTTA, PREFISSO_MUSICA))
         ):
             headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
             fornita = headers.get("x-api-key", "")
@@ -123,6 +125,7 @@ async def avvio() -> None:
     if FUNZIONALITA.get("hass"):
         PROGRAMMATE.avvia()
     if FUNZIONALITA.get("music"):
+        BRANI.pulisci(avvio=True)
         LETTORE.avvia_monitor()
         LETTORE.preriscalda()
     if FUNZIONALITA["terminal"]:
@@ -231,7 +234,8 @@ def main() -> None:
     else:
         logger.warning("ECHO_BRIDGE_URL non impostato: timer, sveglie e musica disattivati (suonano solo sull'Echo).")
     logger.info(f"Avvio server MCP su {MCP_HOST}:{MCP_PORT} — endpoint OpenWebUI: http://<IP>:{MCP_PORT}/")
-    uvicorn.run(crea_app(), host=MCP_HOST, port=MCP_PORT, log_level="warning")
+    # il bridge legge un brano per tutta la sua durata: all'arresto non si aspetta che finisca
+    uvicorn.run(crea_app(), host=MCP_HOST, port=MCP_PORT, log_level="warning", timeout_graceful_shutdown=5)
 
 
 if __name__ == "__main__":

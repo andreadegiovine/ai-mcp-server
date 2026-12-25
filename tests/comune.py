@@ -97,6 +97,7 @@ n_sandbox.NO_PROXY_SANDBOX = "localhost"
 
 
 class FakeYT:
+    cdn = "http://cdn.example"
     chiamate: list = []  # ("cerca", query) / ("stream", id): per i test sulle cache
 
     def cerca(self, q, n=5):
@@ -122,15 +123,18 @@ class FakeYT:
     def stream(self, vid):
         self.chiamate.append(("stream", vid))
         return {
-            "url": f"http://cdn.example/{vid}.m4a",
+            "url": f"{self.cdn}/{vid}.m4a",
             "titolo": vid,
             "headers": {"User-Agent": "yt"},
             "durata": 355,
             "copertina": f"https://img.example/{vid}.jpg",
+            "scaricabile": True,
         }
 
 
 t_musica.LETTORE.yt = FakeYT()
+# il download dei brani sul server è provato in sezioni/musica_locale.py; altrove il bridge riceve l'URL originale
+t_musica.BRANI.abilitato = False
 
 # --- SMTP finto ---
 SMTP_LOG = []

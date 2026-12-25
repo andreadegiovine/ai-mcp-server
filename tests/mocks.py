@@ -1,5 +1,6 @@
 """Server finti per i test: Home Assistant + sito web + API esterne (meteo, news, cambi)."""
 
+import asyncio
 import io
 import json
 import time
@@ -623,8 +624,64 @@ async def stazioni_radio(req):
     return JSONResponse([s for s in tutte if nome in s["name"].lower()])
 
 
+# --- Sorgente audio finta (come i server di YouTube) ------------------------------------
+# nome -> dati, velocita (byte/s), cade (posizioni a cui chiude la connessione, una volta ciascuna), muore (da lì in
+# poi risponde 403), range (False = ignora Range), lunghezza (False = non la dice), stato, tipo
+class CadutaVoluta(Exception):
+    pass
+
+
+class FlussoFragile(StreamingResponse):
+    """Chiude la connessione a metà, se la sorgente cade."""
+
+    async def stream_response(self, send):
+        try:
+            await super().stream_response(send)
+        except CadutaVoluta:
+            pass
+
+
+CDN = {}
+CDN_LOG = []  # (nome, inizio, fine) di ogni richiesta
+
+
+async def cdn(req):
+    import re
+
+    nome = req.path_params["nome"]
+    c = CDN[nome]
+    dati = c["dati"]
+    m = re.fullmatch(r"bytes=(\d+)-(\d*)", req.headers.get("range", "")) if c.get("range", True) else None
+    da, a = (int(m[1]), min(int(m[2] or len(dati) - 1), len(dati) - 1)) if m else (0, len(dati) - 1)
+    CDN_LOG.append((nome, da, a))
+    if c.get("stato") or da >= c.get("muore", len(dati) + 1):
+        return PlainTextResponse("no", status_code=c.get("stato", 403))
+
+    async def corpo():
+        pos = da
+        while pos <= a:
+            fino = min(pos + 8192, a + 1, c.get("muore", a + 1))
+            for x in sorted(c.get("cade", [])):
+                if pos < x < fino:
+                    fino = x
+            yield dati[pos:fino]
+            pos = fino
+            if pos in c.get("cade", []) or (pos <= a and pos >= c.get("muore", a + 1)):
+                if pos in c.get("cade", []):
+                    c["cade"].remove(pos)
+                raise CadutaVoluta
+            if c.get("velocita"):
+                await asyncio.sleep(8192 / c["velocita"])
+
+    testate = {"Content-Range": f"bytes {da}-{a}/{len(dati)}"} if m else {}
+    if c.get("lunghezza", True):
+        testate["Content-Length"] = str(a - da + 1)
+    return FlussoFragile(corpo(), status_code=206 if m else 200, headers=testate, media_type=c.get("tipo", "audio/mp4"))
+
+
 web_app = Starlette(
     routes=[
+        Route("/cdn/{nome}", cdn),
         Route("/json/stations/search", stazioni_radio),
         Route("/nav/cerca", nav_cerca),
         Route("/nav/cookie", nav_cookie),
@@ -654,6 +711,8 @@ web_app = Starlette(
 
 # --- Bridge Echo finto (ai-echo-dot-bridge): API REST + strumento MCP set_volume ---------
 BRIDGE = {
+    "legge": False,  # legge davvero l'audio degli URL ricevuti
+    "letti": {},  # url -> byte letti
     "calls": [],
     "timers": [],
     "alarms": [],
@@ -670,6 +729,13 @@ BRIDGE = {
 }
 BRIDGE_TOKEN = "bridge-token"
 ECHO_NOME = "Echo Cucina"
+
+
+async def _leggi_audio(url):
+    import httpx
+
+    async with httpx.AsyncClient(trust_env=False) as http:
+        BRIDGE["letti"][url] = (await http.get(url)).content
 
 
 def _bridge_mcp():
@@ -844,6 +910,8 @@ def _bridge_mcp():
                 start=time.time(),
                 headers=b.get("headers") or {},
             )
+            if BRIDGE["legge"]:  # come ffmpeg: apre l'URL e lo legge fino in fondo
+                BRIDGE["lettura"] = asyncio.create_task(_leggi_audio(b["url"]))
         elif azione == "pause":
             mu["state"] = "paused"
         elif azione == "resume":
