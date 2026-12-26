@@ -4,8 +4,11 @@ Brani scaricati sul server e serviti al bridge Echo in rete locale: un rallentam
 Il bridge riceve http://<server>:<porta>/musica/<token> al posto dell'indirizzo di YouTube e comincia a leggere mentre
 il file si sta ancora scaricando: le letture aspettano i dati che mancano, quelle molto più avanti (salto nel brano,
 indice in fondo al file) vengono prese direttamente dalla sorgente. Il link funziona senza chiave API, che il bridge
-non ha: lo protegge il token casuale, valido solo finché esiste il file. Se un brano non si può scaricare, il bridge
-riceve l'indirizzo originale.
+non ha: lo protegge il token casuale, valido solo finché esiste il file.
+
+I brani troppo grandi non si salvano: passano da qui a blocchi, ognuno scaricato in fretta. Così nessuna connessione
+a YouTube resta aperta per ore al ritmo della musica, dove se si blocca nessuno se ne accorge. Se nemmeno questo è
+possibile, il bridge riceve l'indirizzo originale.
 
 File in DATA_DIR/cache/musica: <token>.parte durante il download, <token>.audio quando è completo. Quelli completi
 sopravvivono al riavvio del server, così un brano in pausa si può riprendere.
@@ -13,13 +16,14 @@ sopravvivono al riavvio del server, così un brano in pausa si può riprendere.
 
 import asyncio
 import contextlib
+import math
 import os
 import re
 import secrets
 import shutil
 import socket
 import time
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from urllib.parse import urlparse
 
 import httpx
@@ -30,7 +34,7 @@ from nucleo.echo_bridge import ECHO_BRIDGE_URL
 from nucleo.server import mcp
 
 MUSICA_DOWNLOAD = env_bool("MUSICA_DOWNLOAD", True)
-MUSICA_MAX_MB = env_int("MUSICA_MAX_MB", 200)
+MUSICA_MAX_MB = env_int("MUSICA_MAX_MB", 500)
 # Indirizzo del server per il bridge. Facoltativo: di norma è l'IP con cui il server raggiunge il bridge
 MUSICA_URL_LOCALE = env_str("MUSICA_URL_LOCALE").rstrip("/")
 
@@ -38,14 +42,16 @@ PREFISSO_MUSICA = "/musica/"
 CARTELLA = DATA_DIR / "cache" / "musica"
 BLOCCO = 10 << 20  # YouTube rallenta le richieste più grandi: yt-dlp usa la stessa misura
 PEZZO = 64 << 10
+BLOCCO_DIRETTO = 1 << 20  # letture dalla sorgente senza passare dal file: circa un minuto di musica
 MARGINE = 256 << 10  # una lettura più avanti di così rispetto al download va direttamente alla sorgente
 SPAZIO_LIBERO_MINIMO = 300 << 20
 ATTESA_AVVIO = 5  # secondi per la prima risposta della sorgente, poi si usa l'indirizzo originale
+ATTESA_SORGENTE = 8  # secondi senza dati dopo i quali una lettura dalla sorgente si rifà
 TENTATIVI = 4  # di fila senza ricevere nulla
 DURATA_FILE = 12 * 3600
 SOSPENSIONE = 6 * 3600
 
-IN_CORSO, COMPLETO, FALLITO = "in corso", "completo", "fallito"
+IN_CORSO, COMPLETO, FALLITO, A_BLOCCHI = "in corso", "completo", "fallito", "a blocchi"
 
 
 class NonScaricabile(Exception):
@@ -56,13 +62,23 @@ class Interrotto(Exception):
     """Dati mancanti: la sorgente ha risposto con un errore o ha chiuso prima della fine."""
 
 
+class Rifiutato(Interrotto):
+    """HTTP 4xx: di solito l'indirizzo è scaduto."""
+
+
+class NonSalvabile(Exception):
+    """Troppo grande per il disco: il brano passa a blocchi."""
+
+
 class Scaricamento:
     """Un brano in arrivo: scrive il file e intanto lo fa leggere."""
 
-    def __init__(self, url: str, headers: dict) -> None:
+    def __init__(self, info: dict, rinnova: Callable[[], Awaitable[dict]] | None = None) -> None:
         self.token = secrets.token_urlsafe(24)
-        self.url = url
-        self.headers = {k: v for k, v in headers.items() if k.lower() not in ("range", "accept-encoding")}
+        self._usa(info)
+        self._rinnova_info = rinnova  # ricava un indirizzo nuovo, quando questo scade
+        self._rinnovato = -math.inf
+        self._lock_rinnovo = asyncio.Lock()
         self.stato = IN_CORSO
         self.totale: int | None = None
         self.scaricati = 0
@@ -88,6 +104,22 @@ class Scaricamento:
             with contextlib.suppress(OSError):
                 (CARTELLA / f"{self.token}.{estensione}").unlink()
 
+    def _usa(self, info: dict) -> None:
+        self.url = info["url"]
+        headers = info.get("headers") or {}
+        self.headers = {k: v for k, v in headers.items() if k.lower() not in ("range", "accept-encoding")}
+
+    async def _rinnova(self) -> None:
+        async with self._lock_rinnovo:
+            if self._rinnova_info is None or time.monotonic() - self._rinnovato < 30:
+                return
+            self._rinnovato = time.monotonic()
+            try:
+                self._usa(await self._rinnova_info())
+                logger.info("[musica] indirizzo del brano scaduto: rinnovato")
+            except Exception as e:
+                logger.warning(f"[musica] indirizzo del brano non rinnovato: {e}")
+
     # ------------------------------------------------------------ download
 
     def _segnala(self) -> None:
@@ -95,8 +127,8 @@ class Scaricamento:
         novita.set()
 
     @staticmethod
-    def _client() -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5), follow_redirects=True)
+    def _client(attesa: float = 15) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=httpx.Timeout(attesa, connect=5), follow_redirects=True)
 
     def _intestazioni(self, da: int, a: int) -> dict:
         return {**self.headers, "Accept-Encoding": "identity", "Range": f"bytes={da}-{a}"}
@@ -112,6 +144,11 @@ class Scaricamento:
             os.replace(parte, parte.with_suffix(".audio"))
             self.stato = COMPLETO
             logger.info(f"[musica] brano scaricato: {self.totale / 1e6:.1f} MB in {time.monotonic() - inizio:.1f}s")
+        except NonSalvabile as e:
+            self.stato = A_BLOCCHI
+            with contextlib.suppress(OSError):
+                parte.unlink()
+            logger.info(f"[musica] brano non salvato sul disco, passa a blocchi: {e}")
         except Exception as e:
             self.stato = FALLITO
             logger.warning(f"[musica] download del brano non riuscito: {type(e).__name__} {e}")
@@ -129,10 +166,12 @@ class Scaricamento:
             prima = self.scaricati
             try:
                 await self._scarica_blocco(http, f)
-            except (httpx.HTTPError, Interrotto):
+            except (httpx.HTTPError, Interrotto) as e:
                 a_vuoto = 1 if self.scaricati > prima else a_vuoto + 1
                 if self.totale is None or a_vuoto > TENTATIVI:  # mai partito: subito l'indirizzo originale
                     raise
+                if isinstance(e, Rifiutato):
+                    await self._rinnova()
                 await asyncio.sleep(0.25 * 2**a_vuoto)
 
     async def _scarica_blocco(self, http: httpx.AsyncClient, f) -> None:
@@ -141,12 +180,13 @@ class Scaricamento:
         async with http.stream("GET", self.url, headers=self._intestazioni(prima, fine - 1)) as r:
             totale = self._totale_dichiarato(r)
             if self.totale is None:
-                self._controlla_limiti(totale, r)
+                self._controlla_tipo(totale, r)
                 self.totale = totale
+                self._controlla_spazio(totale)
                 self.pronto.set()
             elif totale != self.totale:
                 raise NonScaricabile("la sorgente è cambiata durante il download")
-            async for pezzo in r.aiter_raw(PEZZO):
+            async for pezzo in r.aiter_raw():
                 pezzo = pezzo[: self.totale - self.scaricati]
                 await asyncio.to_thread(f.write, pezzo)
                 self.scaricati += len(pezzo)
@@ -162,7 +202,7 @@ class Scaricamento:
                 raise NonScaricabile("intervallo diverso da quello chiesto")
             return int(m[2])
         if r.status_code != 200:
-            raise Interrotto(f"HTTP {r.status_code}")
+            raise _errore_http(r)
         self.intervalli = False
         if self.scaricati:
             raise NonScaricabile("la sorgente non permette di riprendere il download")
@@ -170,30 +210,34 @@ class Scaricamento:
             raise NonScaricabile("dimensione sconosciuta")
         return int(r.headers["content-length"])
 
-    def _controlla_limiti(self, totale: int, r: httpx.Response) -> None:
+    def _controlla_tipo(self, totale: int, r: httpx.Response) -> None:
         tipo = r.headers.get("content-type", "").split(";")[0].strip().lower()
         if tipo.startswith("text/") or "mpegurl" in tipo or "dash" in tipo:  # pagina di errore o elenco di segmenti
             raise NonScaricabile(f"non è un file audio ({tipo})")
         if not totale:
             raise NonScaricabile("file vuoto")
-        if totale > MUSICA_MAX_MB * 1_000_000:
-            raise NonScaricabile(f"{totale / 1e6:.0f} MB, oltre MUSICA_MAX_MB")
-        if shutil.disk_usage(CARTELLA).free < totale + SPAZIO_LIBERO_MINIMO:
-            raise NonScaricabile("poco spazio libero sul disco")
         self.tipo = tipo or self.tipo
+
+    def _controlla_spazio(self, totale: int) -> None:
+        if totale > MUSICA_MAX_MB * 1_000_000:
+            motivo = f"{totale / 1e6:.0f} MB, oltre MUSICA_MAX_MB ({MUSICA_MAX_MB})"
+        elif shutil.disk_usage(CARTELLA).free < totale + SPAZIO_LIBERO_MINIMO:
+            motivo = f"{totale / 1e6:.0f} MB, poco spazio libero sul disco"
+        else:
+            return
+        raise NonSalvabile(motivo) if self.intervalli else NonScaricabile(motivo)
 
     # ------------------------------------------------------------ lettura
 
     async def leggi(self, da: int, a: int) -> AsyncIterator[bytes]:
         """Byte da 'da' ad 'a' compresi, aspettando quelli non ancora scaricati."""
-        errori = 0
+        dalla_sorgente = self.intervalli
+        f = None
         try:
-            f = open(self.percorso, "rb", buffering=0)
-        except OSError as e:
-            raise Interrotto("file locale cancellato") from e
-        with f:
+            if self.stato != A_BLOCCHI:
+                f = open(self.percorso, "rb", buffering=0)
             while da <= a:
-                if da < self.scaricati:
+                if f is not None and da < self.scaricati:
                     pezzo = await asyncio.to_thread(
                         os.pread, f.fileno(), min(PEZZO, self.scaricati - da, a - da + 1), da
                     )
@@ -201,40 +245,89 @@ class Scaricamento:
                         raise Interrotto("file locale incompleto")
                     da += len(pezzo)
                     yield pezzo
-                    continue
-                lontano = self.stato == FALLITO or da > self.scaricati + MARGINE
-                if self.intervalli and lontano and errori <= TENTATIVI:
+                elif dalla_sorgente and (self.stato != IN_CORSO or da > self.scaricati + MARGINE):
                     try:
-                        async with contextlib.aclosing(self._dalla_sorgente(da, min(a, da + BLOCCO - 1))) as pezzi:
+                        async with contextlib.aclosing(self._dalla_sorgente(da, a)) as pezzi:
                             async for pezzo in pezzi:
                                 da += len(pezzo)
-                                errori = 0
                                 yield pezzo
-                                if da < self.scaricati:  # il download è arrivato fin qui: si continua dal file
-                                    break
-                    except (httpx.HTTPError, Interrotto):
-                        errori += 1
-                        await asyncio.sleep(0.25 * 2**errori)
+                                if self.stato in (IN_CORSO, COMPLETO) and da < self.scaricati:
+                                    break  # il download è arrivato fin qui: si continua dal file
+                    except Interrotto:
+                        if self.stato != IN_CORSO:
+                            raise
+                        dalla_sorgente = False  # non accetta altre connessioni: si aspetta il download
                 elif self.stato == IN_CORSO:
                     await self._novita.wait()
                 else:
                     raise Interrotto("download non completato")
+        except OSError as e:
+            raise Interrotto(f"file locale non leggibile: {e}") from e
+        finally:
+            if f is not None:
+                f.close()
 
     async def _dalla_sorgente(self, da: int, a: int) -> AsyncIterator[bytes]:
-        async with (
-            self._client() as http,
-            http.stream("GET", self.url, headers=self._intestazioni(da, a)) as r,
-        ):
-            if r.status_code != 206 or not r.headers.get("content-range", "").startswith(f"bytes {da}-"):
-                raise Interrotto(f"HTTP {r.status_code}")
+        """Lettura senza file: ogni blocco arriva in memoria alla massima velocità (al più due) e intanto si cede."""
+        coda: asyncio.Queue[bytes | Exception | None] = asyncio.Queue()
+        in_coda = 0
+        spazio = asyncio.Event()
+
+        async def riempi() -> None:
+            nonlocal in_coda
+            pos, a_vuoto = da, 0
+            try:
+                async with self._client(ATTESA_SORGENTE) as http:
+                    while pos <= a:
+                        while in_coda >= BLOCCO_DIRETTO:
+                            spazio.clear()
+                            await spazio.wait()
+                        prima = pos
+                        try:
+                            async for pezzo in self._blocco_diretto(http, pos, min(a, pos + BLOCCO_DIRETTO - 1)):
+                                pos += len(pezzo)
+                                in_coda += len(pezzo)
+                                coda.put_nowait(pezzo)
+                            a_vuoto = 0
+                        except (httpx.HTTPError, Interrotto) as e:
+                            a_vuoto = 1 if pos > prima else a_vuoto + 1
+                            rifiutato = isinstance(e, Rifiutato)
+                            if a_vuoto > TENTATIVI or (rifiutato and self.stato == IN_CORSO):
+                                raise
+                            if rifiutato:
+                                await self._rinnova()
+                            await asyncio.sleep(0.25 * 2**a_vuoto)
+                coda.put_nowait(None)
+            except Exception as e:
+                coda.put_nowait(e)
+
+        task = asyncio.get_running_loop().create_task(riempi())
+        try:
+            while (pezzo := await coda.get()) is not None:
+                if isinstance(pezzo, Exception):
+                    raise Interrotto(f"lettura dalla sorgente: {type(pezzo).__name__} {pezzo}") from pezzo
+                in_coda -= len(pezzo)
+                spazio.set()
+                yield pezzo
+        finally:
+            task.cancel()
+
+    async def _blocco_diretto(self, http: httpx.AsyncClient, da: int, a: int) -> AsyncIterator[bytes]:
+        async with http.stream("GET", self.url, headers=self._intestazioni(da, a)) as r:
+            if r.status_code != 206:
+                raise _errore_http(r)
+            if r.headers.get("content-range", "").strip() != f"bytes {da}-{a}/{self.totale}":
+                raise Interrotto("intervallo diverso da quello chiesto")
             mancano = a - da + 1
-            async for pezzo in r.aiter_raw(PEZZO):
-                pezzo = pezzo[:mancano]
+            async for pezzo in r.aiter_raw():
                 mancano -= len(pezzo)
-                if pezzo:
-                    yield pezzo
+                yield pezzo
             if mancano:
                 raise Interrotto("la sorgente ha chiuso prima della fine")
+
+
+def _errore_http(r: httpx.Response) -> Interrotto:
+    return (Rifiutato if 400 <= r.status_code < 500 else Interrotto)(f"HTTP {r.status_code}")
 
 
 class BraniLocali:
@@ -260,8 +353,10 @@ class BraniLocali:
         """Il bridge non raggiunge questo server: per qualche ora si usano gli indirizzi originali."""
         self._sospeso_fino = time.monotonic() + SOSPENSIONE
 
-    async def apri(self, chiave: str, info: dict) -> str | None:
-        """Avvia il download (o riusa quello già fatto) e ritorna l'indirizzo per il bridge; None = usa l'originale."""
+    async def apri(self, chiave: str, info: dict, rinnova: Callable[[], Awaitable[dict]] | None = None) -> str | None:
+        """Avvia il download (o riusa quello già fatto) e ritorna l'indirizzo per il bridge; None = usa l'originale.
+
+        rinnova: ricava di nuovo 'info', se l'indirizzo scade prima della fine."""
         if not self.attivo or not info.get("scaricabile"):
             return None
         base = await asyncio.to_thread(indirizzo_base)
@@ -270,7 +365,7 @@ class BraniLocali:
         s = self._brani.get(chiave)
         if s is None or s.stato == FALLITO:
             self.scarta(chiave)
-            s = self._brani[chiave] = Scaricamento(info["url"], info.get("headers") or {})
+            s = self._brani[chiave] = Scaricamento(info, rinnova)
             s.avvia()
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(s.pronto.wait(), ATTESA_AVVIO)
@@ -283,6 +378,13 @@ class BraniLocali:
     def letture(self, chiave: str) -> int:
         s = self._brani.get(chiave)
         return s.letture if s else 0
+
+    def modo(self, chiave: str) -> str:
+        """Come il bridge riceve il brano, per il log."""
+        s = self._brani.get(chiave)
+        return (
+            "audio diretto da YouTube" if s is None else f"audio in rete locale{' a blocchi' * (s.stato == A_BLOCCHI)}"
+        )
 
     async def attendi(self, chiave: str) -> None:
         """Aspetta la fine del download di un brano (subito, se non è in corso)."""

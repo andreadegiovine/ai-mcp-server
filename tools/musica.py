@@ -389,6 +389,15 @@ class LettoreMusicale:
         self._cache_audio[brano.video_id] = (_scadenza_audio(info.get("url", "")), info)
         return info, False
 
+    async def _apri_locale(self, brano: Brano, info: dict) -> str | None:
+        """Indirizzo del brano su questo server, None se il bridge deve leggerlo da YouTube."""
+
+        async def rinnova() -> dict:
+            self._cache_audio.pop(brano.video_id, None)
+            return (await self.audio(brano))[0]
+
+        return await BRANI.apri(brano.video_id, info, rinnova)
+
     @property
     def _prossimo(self) -> Brano | None:
         return self.coda[self.indice + 1] if 0 <= self.indice + 1 < len(self.coda) else None
@@ -413,7 +422,7 @@ class LettoreMusicale:
                     await BRANI.attendi(attuale.video_id)
                     if self.attivo:
                         self._cancella_altri()
-                        await BRANI.apri(prossimo.video_id, info)
+                        await self._apri_locale(prossimo, info)
             except Exception as e:
                 logger.info(f"[musica] brano successivo non preparato: {e}")
 
@@ -480,7 +489,7 @@ class LettoreMusicale:
         t0 = time.monotonic()
         avanza("Preparo lo streaming del brano")
         info, da_cache = await self.audio(brano)
-        locale = await BRANI.apri(brano.video_id, info)
+        locale = await self._apri_locale(brano, info)
         self._locale = locale is not None
         t1 = time.monotonic()
         self.attivo = True
@@ -492,8 +501,7 @@ class LettoreMusicale:
         logger.info(
             f"[musica] tempi: {f'ricerca {ricerca:.1f}s, ' if inizio is not None else ''}"
             f"indirizzo audio {t1 - t0:.1f}s{' (cache)' if da_cache else ''}, avvio sul bridge {t2 - t1:.1f}s"
-            f"{', audio in rete locale' if locale else ''}"
-            + (f", totale {t2 - inizio:.1f}s" if inizio is not None else "")
+            f", {BRANI.modo(brano.video_id)}" + (f", totale {t2 - inizio:.1f}s" if inizio is not None else "")
         )
         self._cancella_altri()
         self._prepara_prossimo()

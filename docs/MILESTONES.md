@@ -6,6 +6,23 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-26 · Brani molto lunghi: niente più lettura diretta da YouTube
+
+### Problema trovato
+- una ninna nanna di 4 ore (233 MB) superava `MUSICA_MAX_MB` ed era letta dal bridge direttamente da YouTube: la connessione si bloccava e la barra scorreva senza audio
+
+### Attività svolte
+- ✅ `MUSICA_MAX_MB` da 200 a 500
+- ✅ brani oltre il limite, o con poco spazio sul disco: passano dal server a blocchi di 1 MB, richiesti di nuovo se si fermano
+- ✅ indirizzo di YouTube rinnovato se scade durante il brano
+- ✅ sorgente che rifiuta una seconda connessione: si aspetta subito il download, senza insistere
+- ✅ log: come arriva ogni brano (rete locale, a blocchi, diretto); test (478 controlli), README
+
+### Prossimi passi
+- ⏳ ai-echo-dot-bridge: tempo massimo di attesa in ffmpeg, per la radio
+
+---
+
 ## 2026-12-25 · Brani scaricati sul server e serviti al bridge in rete locale
 
 ### Problema

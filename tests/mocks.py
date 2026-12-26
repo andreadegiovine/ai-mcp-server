@@ -626,7 +626,8 @@ async def stazioni_radio(req):
 
 # --- Sorgente audio finta (come i server di YouTube) ------------------------------------
 # nome -> dati, velocita (byte/s), cade (posizioni a cui chiude la connessione, una volta ciascuna), muore (da lì in
-# poi risponde 403), range (False = ignora Range), lunghezza (False = non la dice), stato, tipo
+# poi risponde 403), ferma (posizioni a cui smette di mandare senza chiudere, una volta), scade (da lì in poi 403 se
+# l'indirizzo non ha ?nuovo), occupata (403 alla seconda richiesta insieme), range (False = ignora Range), lunghezza (False = non la dice), stato, tipo
 class CadutaVoluta(Exception):
     pass
 
@@ -654,14 +655,27 @@ async def cdn(req):
     m = re.fullmatch(r"bytes=(\d+)-(\d*)", req.headers.get("range", "")) if c.get("range", True) else None
     da, a = (int(m[1]), min(int(m[2] or len(dati) - 1), len(dati) - 1)) if m else (0, len(dati) - 1)
     CDN_LOG.append((nome, da, a))
-    if c.get("stato") or da >= c.get("muore", len(dati) + 1):
+    scaduto = da >= c.get("scade", len(dati) + 1) and "nuovo" not in req.query_params
+    occupata = c.get("occupata") and c.get("aperte", 0)
+    if c.get("stato") or da >= c.get("muore", len(dati) + 1) or scaduto or occupata:
         return PlainTextResponse("no", status_code=c.get("stato", 403))
 
     async def corpo():
+        c["aperte"] = c.get("aperte", 0) + 1
+        try:
+            async for pezzo in pezzi():
+                yield pezzo
+        finally:
+            c["aperte"] -= 1
+
+    async def pezzi():
         pos = da
         while pos <= a:
             fino = min(pos + 8192, a + 1, c.get("muore", a + 1))
-            for x in sorted(c.get("cade", [])):
+            if pos in c.get("ferma", []):
+                c["ferma"].remove(pos)
+                await asyncio.sleep(60)
+            for x in sorted(c.get("cade", []) + c.get("ferma", [])):
                 if pos < x < fino:
                     fino = x
             yield dati[pos:fino]

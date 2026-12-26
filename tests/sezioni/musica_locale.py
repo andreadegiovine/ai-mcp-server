@@ -33,6 +33,7 @@ async def esegui(k):
         async with httpx.AsyncClient(trust_env=False, timeout=20) as http:
             await _download(http)
             await _guasti(http)
+            await _a_blocchi(http)
     finally:
         n_brani.BRANI.tieni(())
         n_brani.BRANI, n_brani.BLOCCO = originale, blocco
@@ -111,7 +112,11 @@ def _dati(v):
 
 async def _apri(nome, **opzioni):
     mocks.CDN[nome] = {"dati": os.urandom(600_000), **opzioni}
-    return await n_brani.BRANI.apri(nome, {"url": f"{W}/cdn/{nome}", "scaricabile": True})
+
+    async def rinnova():
+        return {"url": f"{W}/cdn/{nome}?nuovo=1"}
+
+    return await n_brani.BRANI.apri(nome, {"url": f"{W}/cdn/{nome}", "scaricabile": True}, rinnova)
 
 
 async def _download(http):
@@ -214,15 +219,12 @@ async def _guasti(http):
         (r.status_code, len(r.content)),
     )
     massimo, n_brani.MUSICA_MAX_MB = n_brani.MUSICA_MAX_MB, 0
-    esiti = {"troppo grande": await _apri("grande")}
+    esiti = {"troppo grande e senza Range": await _apri("grande", range=False)}
     n_brani.MUSICA_MAX_MB = massimo
     esiti["403"] = await _apri("vietato", stato=403)
     esiti["dimensione ignota"] = await _apri("ignota", range=False, lunghezza=False)
     esiti["elenco HLS"] = await _apri("hls", tipo="application/vnd.apple.mpegurl")
     esiti["diretta"] = await BR.apri("diretta", {"url": W + "/cdn/cade", "scaricabile": False})
-    spazio, n_brani.SPAZIO_LIBERO_MINIMO = n_brani.SPAZIO_LIBERO_MINIMO, 1 << 60
-    esiti["disco pieno"] = await _apri("disco")
-    n_brani.SPAZIO_LIBERO_MINIMO = spazio
     check("brano non scaricabile: si usa l'indirizzo originale", set(esiti.values()) == {None}, esiti)
     BR.tieni(())
     check("nessun file rimasto", file() == [], file())
@@ -233,3 +235,61 @@ async def _guasti(http):
     check(
         "indirizzo locale: ricavato o impostato", basi == ["http://192.168.1.20:8000", "http://127.0.0.1:18000"], basi
     )
+
+
+async def _a_blocchi(http):
+    """Brani troppo grandi per il disco: passano dal server a blocchi, senza connessioni che restano aperte."""
+    BR = n_brani.BRANI
+    prima = n_brani.MUSICA_MAX_MB, n_brani.BLOCCO_DIRETTO, n_brani.ATTESA_SORGENTE
+    n_brani.MUSICA_MAX_MB, n_brani.BLOCCO_DIRETTO, n_brani.ATTESA_SORGENTE = 0, 100_000, 0.5
+
+    async def leggi(nome, da=0, **opzioni):
+        n = len(mocks.CDN_LOG)
+        url = await _apri(nome, **opzioni)
+        r = await http.get(url, headers={"Range": f"bytes={da}-"} if da else {})
+        intero = r.content == mocks.CDN[nome]["dati"][da:]
+        return intero and BR.modo(nome).endswith("a blocchi"), [x[1:] for x in mocks.CDN_LOG[n:]]
+
+    ok, richieste = await leggi("quattro_ore")
+    attese = [(i, i + 99_999) for i in range(0, 600_000, 100_000)]
+    check(
+        "brano oltre il limite: passa a blocchi, non dalla lettura diretta", ok and richieste[1:] == attese, richieste
+    )
+    check("brano a blocchi: niente sul disco", file() == [], file())
+    ok, richieste = await leggi("ripresa", da=350_000)
+    check("brano a blocchi: ripresa e salti dal punto giusto", ok and richieste[1] == (350_000, 449_999), richieste)
+
+    url = await _apri("a_ritmo")
+    n = len(mocks.CDN_LOG)
+    async with http.stream("GET", url) as r:
+        async for _ in r.aiter_raw():
+            break
+        await asyncio.sleep(0.5)
+        aperte = mocks.CDN["a_ritmo"].get("aperte")
+    check(
+        "chi legge piano non tiene aperta la connessione alla sorgente", aperte == 0 and len(mocks.CDN_LOG) > n, aperte
+    )
+
+    ok, richieste = await leggi("si_ferma", ferma=[250_000])
+    check("sorgente che si blocca senza chiudere: il blocco viene richiesto di nuovo", ok, richieste)
+    ok, richieste = await leggi("cade_a_blocchi", cade=[420_000])
+    check("sorgente che chiude: si riprende dal byte mancante", ok and (420_000, 519_999) in richieste, richieste)
+    ok, richieste = await leggi("scade", scade=300_000)
+    check("indirizzo scaduto a metà: rinnovato senza fermare il brano", ok, richieste)
+    n_brani.MUSICA_MAX_MB = prima[0]
+    spazio, n_brani.SPAZIO_LIBERO_MINIMO = n_brani.SPAZIO_LIBERO_MINIMO, 1 << 60
+    ok, richieste = await leggi("disco_pieno")
+    n_brani.SPAZIO_LIBERO_MINIMO = spazio
+    check("poco spazio sul disco: passa a blocchi", ok and file() == [], (richieste, file()))
+
+    url = await _apri("occupata", occupata=True, velocita=600_000)
+    t0 = time.monotonic()
+    r = await http.get(url, headers={"Range": "bytes=590000-"})
+    durata = time.monotonic() - t0
+    check(
+        "sorgente che rifiuta una seconda connessione: si aspetta il download senza insistere",
+        r.content == mocks.CDN["occupata"]["dati"][590_000:] and durata < 2.5,
+        (len(r.content), durata),
+    )
+    n_brani.MUSICA_MAX_MB, n_brani.BLOCCO_DIRETTO, n_brani.ATTESA_SORGENTE = prima
+    BR.tieni(())
