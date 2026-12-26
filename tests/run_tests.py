@@ -54,6 +54,7 @@ IN_SESSIONE = [
     "sandbox",
     "documenti",
     "link_file",
+    "file_calcoli",
     "browser_locale",
     "github",
     "home_assistant",

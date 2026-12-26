@@ -141,6 +141,30 @@ class HassError(UserError):
     pass
 
 
+class HassNonRaggiungibile(HassError):
+    """Home Assistant spento, in riavvio o in errore: la richiesta non è stata eseguita, si può riprovare."""
+
+
+class EntitaInesistente(UserError):
+    """Può capitare anche mentre Home Assistant si sta avviando, prima che carichi tutte le entità."""
+
+
+# Dati dei servizi da non scrivere in registri e risposte (es. il codice dell'allarme)
+_DATI_SEGRETI = re.compile(r"(^|_)(code|pin|codice)$|password|passwd|secret|token|api_?key", re.I)
+
+
+def dati_visibili(dati: Any) -> Any:
+    """Copia dei dati di un servizio con codici e password nascosti."""
+    if isinstance(dati, dict):
+        return {
+            k: "•••" if _DATI_SEGRETI.search(str(k)) and v not in (None, "") else dati_visibili(v)
+            for k, v in dati.items()
+        }
+    if isinstance(dati, list | tuple):
+        return [dati_visibili(v) for v in dati]
+    return dati
+
+
 class HassClient:
     def __init__(self, url: str, token: str) -> None:
         self.url = url
@@ -173,7 +197,7 @@ class HassClient:
         except requests.exceptions.SSLError as e:
             raise HassError(f"Errore SSL verso Home Assistant ({e}). Controlla HASS_URL/HASS_VERIFY_SSL.")
         except requests.exceptions.ConnectionError:
-            raise HassError(f"Home Assistant non raggiungibile su {self.url}.")
+            raise HassNonRaggiungibile(f"Home Assistant non raggiungibile su {self.url}.")
         except requests.exceptions.Timeout:
             raise HassError("Home Assistant non ha risposto in tempo.")
         if r.status_code == 401:
@@ -184,6 +208,8 @@ class HassClient:
             raise HassError("Risorsa non trovata in Home Assistant.")
         if r.status_code == 400:
             raise HassError(f"Richiesta rifiutata da Home Assistant: {r.text[:300]}")
+        if r.status_code in (502, 503, 504):
+            raise HassNonRaggiungibile(f"Home Assistant non è pronto (HTTP {r.status_code}).")
         if r.status_code >= 500:
             raise HassError(f"Errore interno di Home Assistant (HTTP {r.status_code}): {r.text[:200]}")
         r.raise_for_status()
@@ -213,7 +239,7 @@ class HassClient:
 
     def aree(self) -> dict[str, str]:
         with self._lock:
-            if self._aree and time.monotonic() - self._aree_ts < 300:
+            if self._aree_ts and time.monotonic() - self._aree_ts < 300:
                 return self._aree
         tpl = (
             "{{ {'e': states | map(attribute='entity_id') | list, "
@@ -225,7 +251,9 @@ class HassClient:
             mappa = {e: a for e, a in zip(dati["e"], dati["a"], strict=False) if a}
         except Exception as e:
             logger.warning(f"Aree HA non disponibili (serve un token admin per /api/template): {e}")
-            mappa = {}
+            with self._lock:  # restano quelle già note; si riprova tra un minuto, non a ogni ricerca
+                self._aree_ts = time.monotonic() - 240
+                return self._aree
         with self._lock:
             self._aree, self._aree_ts = mappa, time.monotonic()
         return mappa
@@ -583,10 +611,10 @@ def _intervallo_storico(ore: float, inizio: str, fine: str) -> tuple[datetime, d
             raise UserError("Con 'fine' indica anche 'inizio' (es. inizio='2026-11-01', fine='2026-11-30').")
         ore = max(0.1, min(float(ore or 24), _MAX_GIORNI_STORICO * 24))
         return adesso - timedelta(hours=ore), adesso, f"ultime {ore:g} ore"
-    da, da_ora = parse_data_ora(inizio)
+    da, da_ora = parse_data_ora(inizio, passato=True)
     a_ora = False
     if fine.strip():
-        a, a_ora = parse_data_ora(fine)
+        a, a_ora = parse_data_ora(fine, passato=True)
         if not a_ora:
             a += timedelta(days=1)  # una data senza ora comprende tutto quel giorno
     else:
@@ -613,7 +641,42 @@ def _unita(h: HassClient, entity_id: str, dati: list[dict]) -> str:
     return unita or ""
 
 
-def _formatta_dettaglio(entity_id: str, descrizione: str, dati: list[dict], unita: str) -> str:
+def _media_nel_tempo(punti: list[tuple[datetime, Any]], inizio: datetime | None, fine: datetime | None) -> float | None:
+    """Media pesata sulla durata: 20° per 12 ore e 24° per un minuto fanno 20°, non 22°."""
+    totale = durata = 0.0
+    for i, (ts, stato) in enumerate(punti):
+        successivo = punti[i + 1][0] if i + 1 < len(punti) else (fine or ts)
+        with contextlib.suppress(TypeError, ValueError):  # 'unavailable': quel tratto non conta
+            valore = float(stato)
+            secondi = max(0.0, (successivo - max(ts, inizio or ts)).total_seconds())
+            totale += valore * secondi
+            durata += secondi
+    return totale / durata if durata else None
+
+
+def _variazione_contatore(classe: str, valori: list[float]) -> float | None:
+    """Consumo nel periodo di un contatore (energia, acqua, gas); None se l'entità non è un contatore."""
+    if classe == "total":  # può anche scendere (es. scambio con la rete)
+        return valori[-1] - valori[0]
+    if classe != "total_increasing":
+        return None
+    totale = 0.0
+    for prima, dopo in zip(valori, valori[1:], strict=False):
+        if dopo >= prima:
+            totale += dopo - prima
+        elif dopo < prima * 0.9:  # come Home Assistant: un calo netto è un azzeramento, uno piccolo è rumore
+            totale += dopo
+    return totale
+
+
+def _formatta_dettaglio(
+    entity_id: str,
+    descrizione: str,
+    dati: list[dict],
+    unita: str,
+    inizio: datetime | None = None,
+    fine: datetime | None = None,
+) -> str:
     punti = []
     for d in dati:
         with contextlib.suppress(Exception):
@@ -629,10 +692,17 @@ def _formatta_dettaglio(entity_id: str, descrizione: str, dati: list[dict], unit
         valori = [v for _, v in numerici]
         imin = min(range(len(valori)), key=valori.__getitem__)
         imax = max(range(len(valori)), key=valori.__getitem__)
+        attributi = (dati[0].get("attributes") or {}) if dati else {}
+        variazione = _variazione_contatore(attributi.get("state_class", ""), valori)
+        if variazione is not None:
+            righe.append(f"Consumo nel periodo (variazione del contatore): {_num(variazione)}{u}")
+            riepilogo = ""
+        else:
+            media = _media_nel_tempo(punti, inizio, fine)
+            riepilogo = f" · Media: {sum(valori) / len(valori) if media is None else media:.2f}{u}"
         righe.append(
             f"Ultimo valore: {valori[-1]:g}{u} · Min: {valori[imin]:g}{u} ({fmt_dt(numerici[imin][0])}) · "
-            f"Max: {valori[imax]:g}{u} ({fmt_dt(numerici[imax][0])}) · "
-            f"Media: {sum(valori) / len(valori):.2f}{u}"
+            f"Max: {valori[imax]:g}{u} ({fmt_dt(numerici[imax][0])}){riepilogo}"
         )
         passo = max(1, len(numerici) // 24)
         campioni = numerici[::passo][-24:]
@@ -734,7 +804,7 @@ async def hass_storico(
         if dati:
             avanza(f"Riassumo {_numero(len(dati))} valori")
             unita = await asyncio.to_thread(_unita, h, entity_id, dati)
-            return _formatta_dettaglio(entity_id, descrizione, dati, unita)
+            return _formatta_dettaglio(entity_id, descrizione, dati, unita, da, a)
         nota = "Nessun dato nello storico dettagliato (il recorder di solito conserva 10 giorni): uso le statistiche.\n"
     periodo = "hour" if durata <= timedelta(days=2) else "day" if durata <= timedelta(days=62) else "month"
     avanza("Leggo le statistiche a lungo termine")
@@ -814,6 +884,8 @@ _AZIONI_VOCALI = {
     "alarm_arm_home": "attivo l'allarme in casa",
     "alarm_arm_night": "attivo l'allarme notte",
     "set_cover_position": "sposto",
+    "apply": "applico uno scenario a",
+    "create": "preparo uno scenario con",
 }
 _DOMINI_SENZA_ENTITA = {"notify", "persistent_notification", "script", "scene", "tts"}
 
@@ -902,14 +974,14 @@ async def hass_esegui_servizio(
     if not ids and dominio not in _DOMINI_SENZA_ENTITA:
         raise UserError("Specifica entity_id (usa hass_cerca_entita per trovarlo).")
 
-    sensibili = await _controlla_entita(h, dominio, ids)
+    sensibili = await _controlla_entita(h, dominio, ids, servizio, dati)
     if sensibili and not confermato:
         aree = await asyncio.to_thread(h.aree)
         stati = {e["entity_id"]: e for e in await asyncio.to_thread(h.stati)}
         nomi = [(stati.get(i, {}).get("attributes") or {}).get("friendly_name") or i for i in sensibili]
-        frase = f"Confermi: {_AZIONI_VOCALI.get(servizio, servizio.replace('_', ' '))} {', '.join(nomi)}?"
-        anteprima = f"Servizio: {dominio}.{servizio}\nEntità: {', '.join(ids)}" + (
-            f"\nDati: {json.dumps(dati, ensure_ascii=False)}" if dati else ""
+        frase = f"Confermi: {azione_vocale(dominio, servizio)} {', '.join(nomi)}?"
+        anteprima = f"Servizio: {dominio}.{servizio}\nEntità: {', '.join(ids or sensibili)}" + (
+            f"\nDati: {json.dumps(dati_visibili(dati), ensure_ascii=False)}" if dati else ""
         )
         anteprima += "\n" + "\n".join(formatta_entita(stati[i], aree) for i in sensibili if i in stati)
         richiesta = {"dominio": dominio, "servizio": servizio, "entity_id": ",".join(ids), "dati": dati}
@@ -922,8 +994,9 @@ async def hass_esegui_servizio(
 
     if ids:
         dati["entity_id"] = ids if len(ids) > 1 else ids[0]
-    h.registra_audit(f"CALL {dominio}.{servizio} {json.dumps(dati, ensure_ascii=False)} confermato={confermato}")
-    logger.info(f"[hass] {dominio}.{servizio} {dati}")
+    visibili = json.dumps(dati_visibili(dati), ensure_ascii=False)
+    h.registra_audit(f"CALL {dominio}.{servizio} {visibili} confermato={confermato}")
+    logger.info(f"[hass] {dominio}.{servizio} {visibili}")
     risposta = await asyncio.to_thread(h.chiama_servizio, dominio, servizio, dati, vuole_risposta)
     return await _esito_servizio(h, dominio, servizio, ids, risposta)
 
@@ -959,20 +1032,51 @@ def _estrai_entita(entity_id: str, dati: dict[str, Any] | None) -> tuple[list[st
     return list(dict.fromkeys(ids_param + [str(x).strip() for x in ids_dati])), dati
 
 
-async def _controlla_entita(h: HassClient, dominio: str, ids: list[str]) -> list[str]:
+def azione_vocale(dominio: str, servizio: str) -> str:
+    """Verbo per la domanda di conferma: 'unlock' -> 'sblocco'."""
+    if dominio == "script" and servizio not in _AZIONI_VOCALI:
+        return "eseguo lo script"
+    return _AZIONI_VOCALI.get(servizio, servizio.replace("_", " "))
+
+
+def _entita_nei_dati(dominio: str, servizio: str, dati: dict[str, Any] | None) -> list[str]:
+    """Entità su cui un servizio agisce senza che siano in entity_id: contano come le altre per la sicurezza."""
+    trovate: list[str] = []
+    if dominio == "script" and servizio not in ("turn_on", "turn_off", "toggle"):
+        trovate.append(f"script.{servizio}")  # script.apri_cancello equivale a script.turn_on su quello script
+    if dominio == "scene":  # apply e create: gli stati da applicare, entità per entità
+        for chiave in ("entities", "snapshot_entities"):
+            valore = (dati or {}).get(chiave)
+            if isinstance(valore, str):
+                valore = [x.strip() for x in valore.split(",") if x.strip()]
+            trovate += [str(x).strip() for x in (valore or [])]
+    return list(dict.fromkeys(trovate))
+
+
+async def _controlla_entita(
+    h: HassClient, dominio: str, ids: list[str], servizio: str = "", dati: dict[str, Any] | None = None
+) -> list[str]:
     """Verifica esistenza, dominio e liste di sicurezza; ritorna le entità che richiedono conferma."""
     stati = {e["entity_id"]: e for e in await asyncio.to_thread(h.stati)}
     sensibili = []
-    for eid in ids:
+    indirette = [x for x in _entita_nei_dati(dominio, servizio, dati) if x not in ids]
+    for eid in ids + indirette:
         if eid == "all":
             raise UserError("entity_id 'all' non consentito: elenca le entità esplicitamente.")
         valida_entity(eid)
         if eid not in stati:
             stati.update({e["entity_id"]: e for e in await asyncio.to_thread(h.stati, True)})
+            if eid not in stati and dominio == "script" and eid in indirette:
+                stati[eid] = {"entity_id": eid}  # script rinominato: il servizio esiste, l'entità ha un altro nome
             if eid not in stati:
-                raise UserError(f"Entità '{eid}' inesistente. Usa hass_cerca_entita.")
+                raise EntitaInesistente(f"Entità '{eid}' inesistente. Usa hass_cerca_entita.")
         dom_e = eid.split(".")[0]
-        if dominio != "homeassistant" and dom_e != dominio and dominio not in ("tts", "notify", "media_player"):
+        if (
+            eid not in indirette
+            and dominio != "homeassistant"
+            and dom_e != dominio
+            and dominio not in ("tts", "notify", "media_player")
+        ):
             raise UserError(
                 f"L'entità {eid} non appartiene al dominio '{dominio}' (usa dominio='{dom_e}' oppure 'homeassistant')."
             )

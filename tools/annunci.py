@@ -1,9 +1,7 @@
 """Strumento: annuncio a voce su uno o tutti gli Echo (bridge /api/announce)."""
 
-import contextlib
-
 from nucleo import echo_bridge
-from nucleo.configurazione import env_bool
+from nucleo.configurazione import env_bool, logger
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import normalizza
 
@@ -60,13 +58,21 @@ async def annuncia(testo: str, echo: str = "") -> str:
     risultati = r.get("results") if isinstance(r.get("results"), list) else [{**r, "echo": r.get("echo")}]
     detti = [x.get("echo") or "Echo" for x in risultati if x.get("played")]
     muti = [x.get("echo") or "Echo" for x in risultati if not x.get("played")]
-    if muti and echo_bridge.ECHO_NOTIFICA_SE_NON_DETTO:
-        with contextlib.suppress(echo_bridge.BridgeError):
+    if not muti:
+        return f"Annuncio fatto ({', '.join(detti)})."
+    notifica = False
+    if echo_bridge.ECHO_NOTIFICA_SE_NON_DETTO:
+        try:
             await echo_bridge.richiesta(
                 "/api/notify", {"action": "add", "text": testo, "source": "mcp-server", "echo": destinazione}
             )
-    if detti and not muti:
-        return f"Annuncio fatto ({', '.join(detti)})."
+            notifica = True
+        except echo_bridge.BridgeError as e:
+            logger.warning(f"[echo] notifica non lasciata: {e}")
+    errori = {str(x["error"])[:150] for x in risultati if not x.get("played") and x.get("error")}
+    motivo = "; ".join(sorted(errori)) or "forse 'non disturbare'"
     if detti:
-        return f"Annuncio fatto su {', '.join(detti)}; non detto su {', '.join(muti)} (lasciata una notifica)."
-    return "L'annuncio non è stato pronunciato (forse 'non disturbare'): ho lasciato una notifica."
+        coda = "lasciata una notifica" if notifica else "nessuna notifica lasciata"
+        return f"Annuncio fatto su {', '.join(detti)}; non detto su {', '.join(muti)} ({motivo}; {coda})."
+    esito = "ho lasciato una notifica." if notifica else "e non è stato possibile lasciare una notifica."
+    return f"L'annuncio non è stato pronunciato ({motivo}): {esito}"

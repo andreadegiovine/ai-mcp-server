@@ -17,16 +17,18 @@ import base64
 import fnmatch
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import requests
 from mcp.server.fastmcp import Context
 
 from nucleo.avanzamento import avanza
-from nucleo.configurazione import env_bool, env_lista, env_str, logger
+from nucleo.configurazione import DATA_DIR, env_bool, env_lista, env_str, logger
 from nucleo.invii import chiedi_conferma, prendi_attesa, registra_invio
 from nucleo.sandbox import esegui_comando
 from nucleo.server import FUNZIONALITA, UserError, tool
@@ -38,6 +40,7 @@ from nucleo.workspace import (
     env_sicuro,
     percorso_workspace,
     relativo,
+    sottocartella,
 )
 
 GITHUB_TOKEN = env_str("GITHUB_TOKEN")
@@ -221,11 +224,82 @@ async def _ramo_corrente(repo_dir: Path, base: Path) -> str:
     return uscita.splitlines()[-1]
 
 
+def _scarica_pacchetto(repo: str, destinazione: Path) -> None:
+    """Scarica tutti i rami di un repository in un file 'bundle'.
+
+    Il token si usa solo in una cartella temporanea del server: il repository nel workspace, che l'agente può
+    modificare (configurazione, collegamenti simbolici in .git), non viene mai toccato da questo processo.
+    """
+    with tempfile.TemporaryDirectory(prefix="git-", dir=DATA_DIR) as tmp:
+        copia, pacchetto = Path(tmp) / "copia.git", Path(tmp) / "pacchetto"
+        codice, uscita = _git_rete(["clone", "--bare", "--no-tags", _url_repo(repo), str(copia)], Path(tmp))
+        if codice != 0:
+            raise UserError(f"Aggiornamento di {repo} non riuscito: {tronca(uscita, 600)}")
+        codice, uscita = _git_rete(["bundle", "create", str(pacchetto), "--branches"], copia)
+        if codice != 0:
+            raise UserError(f"Aggiornamento di {repo} non riuscito: {tronca(uscita, 600)}")
+        fd = os.open(destinazione, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as uscita_fh, open(pacchetto, "rb") as ingresso:
+            shutil.copyfileobj(ingresso, uscita_fh)
+
+
+async def _aggiorna(repo: str, ramo: str, dest: Path, id_conversazione: str | None) -> str:
+    """Porta un repository già clonato allo stato di GitHub, solo se non si perde nulla di locale."""
+    repo_dir, base = _cartella_repo(str(dest), id_conversazione)
+    nome = relativo(repo_dir, base)
+    url = next((v for k, v in await asyncio.to_thread(_config_repo, repo_dir) if k == "remote.origin.url"), "")
+    if url.removesuffix(".git").lower() != _url_repo(repo).removesuffix(".git").lower():
+        raise UserError(f"La cartella {nome} contiene un altro repository: indica una 'cartella' diversa.")
+    if ramo and not _RE_RAMO.match(ramo):
+        raise UserError(f"Nome di ramo non valido: '{ramo}'.")
+    avanza(f"Scarico le novità di {repo}")
+    pacchetto = sottocartella(".tmp", base) / f"git-{secrets.token_hex(8)}"
+    try:
+        await asyncio.to_thread(_scarica_pacchetto, repo, pacchetto)
+        rami = "+refs/heads/*:refs/remotes/origin/*"
+        codice, uscita = await _git_locale(["fetch", "--no-tags", "--prune", str(pacchetto), rami], repo_dir, base)
+    finally:
+        pacchetto.unlink(missing_ok=True)
+    if codice != 0:
+        raise UserError(f"Aggiornamento di {repo} non riuscito: {tronca(uscita, 600)}")
+    if ramo and ramo != await _ramo_corrente(repo_dir, base):
+        codice, uscita = await _git_locale(["checkout", ramo, "--"], repo_dir, base)
+        if codice != 0:
+            raise UserError(f"Novità scaricate, ma non posso passare al ramo {ramo}: {tronca(uscita, 600)}")
+    attuale = await _ramo_corrente(repo_dir, base)
+    codice, conteggi = await _git_locale(
+        ["rev-list", "--left-right", "--count", f"HEAD...origin/{attuale}"], repo_dir, base
+    )
+    if codice != 0:
+        return f"Novità di {repo} scaricate. Il ramo {attuale} esiste solo in locale: niente da unire."
+    locali, nuovi = (int(n) for n in conteggi.split()[-2:])
+    if not nuovi:
+        return f"{nome} è già aggiornato (ramo {attuale})" + (
+            f", con {locali} commit locali non ancora inviati." if locali else "."
+        )
+    if locali:
+        raise UserError(
+            f"Il ramo {attuale} ha {locali} commit locali non inviati e {nuovi} nuovi su GitHub: non li unisco da "
+            f"solo. Per unirli usa il terminale in {nome}: git merge origin/{attuale}"
+        )
+    _, prima = await _git_locale(["rev-parse", "HEAD"], repo_dir, base)
+    codice, uscita = await _git_locale(["merge", "--ff-only", f"origin/{attuale}"], repo_dir, base)
+    if codice != 0:
+        raise UserError(
+            f"Ci sono {nuovi} commit nuovi su GitHub ma toccano file modificati in locale e non ancora salvati in "
+            f"un commit: non ho cambiato nulla. {tronca(uscita, 600)}"
+        )
+    logger.info(f"[github] aggiornato {repo} in {repo_dir}")
+    _, storia = await _git_locale(["log", "--oneline", "-10", f"{prima.splitlines()[-1]}..HEAD"], repo_dir, base)
+    return f"Aggiornato {nome} (ramo {attuale}), {nuovi} commit nuovi:\n{storia}"
+
+
 @tool(
     "github_clona",
     title="Clona un repository GitHub",
     description=(
         "Clona nel workspace un repository GitHub autorizzato (es. 'utente/progetto'), opzionalmente su un ramo. "
+        "Se è già clonato scarica le novità da GitHub (pull) senza toccare le modifiche locali. "
         "Poi puoi modificarlo con i tool sui file o con il terminale, e salvare le modifiche con github_commit e "
         "github_push. Lavora nella cartella della conversazione (id_conversazione)."
     ),
@@ -249,6 +323,8 @@ async def github_clona(
     repo = _controlla_repo(repo)
     base = cartella_lavoro(id_conversazione)
     dest = percorso_workspace(cartella.strip() or repo.split("/")[1], base)
+    if (dest / ".git").is_dir():
+        return await _aggiorna(repo, ramo.strip(), dest, id_conversazione)
     if dest.exists() and any(dest.iterdir()):
         raise UserError(f"La cartella {relativo(dest, base)} esiste già e non è vuota.")
     argomenti = ["clone", "--no-tags"]

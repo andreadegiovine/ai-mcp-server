@@ -155,6 +155,13 @@ def cartella_lavoro(id_conversazione: str | None) -> Path:
     return percorso_workspace(".", cartella)
 
 
+def sottocartella(nome: str, base: Path) -> Path:
+    """Crea una sottocartella di servizio (screenshot, .tmp), rifiutando un collegamento che porta fuori da 'base'."""
+    cartella = percorso_workspace(nome, base)
+    cartella.mkdir(parents=True, exist_ok=True)
+    return cartella
+
+
 def relativo(p: Path, base: Path) -> str:
     try:
         r = str(p.relative_to(base))

@@ -42,6 +42,7 @@ os.environ.update(
         "IMAP_HOST": "imap.test",
         "RADIO_BROWSER_URL": "http://127.0.0.1:18080",
         "METEO_DEFAULT_LOCALITA": "Siracusa",
+        "CONFERMA_MIN_SECONDI": "0",  # i test rispondono subito; l'attesa minima è provata a parte
     }
 )
 os.environ.pop("HTTPS_PROXY", None)

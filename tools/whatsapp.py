@@ -12,10 +12,13 @@ from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool, env_str
 from nucleo.invii import (
     ALLEGATI_MAX_MB,
+    InvioNonPartito,
     carica_allegato,
     chiedi_conferma,
     controlla_allegati,
+    invio_da_ripetere,
     lista_testi,
+    nomi_allegati,
     prendi_attesa,
     registra_invio,
 )
@@ -37,30 +40,38 @@ def _openwa_invia(azione: Literal["send-text", "send-image"], corpo: dict) -> No
     headers = {"X-API-Key": OPENWA_API_KEY} if OPENWA_API_KEY else {}
     try:
         r = requests.post(url, json=corpo, headers=headers, timeout=60)
-    except requests.exceptions.RequestException as e:
-        raise UserError(f"Gateway WhatsApp (OpenWA) non raggiungibile su {OPENWA_URL}: {type(e).__name__}")
-    if r.status_code in (401, 403):
-        raise UserError("Chiave del gateway WhatsApp non valida o senza permessi (OPENWA_API_KEY).")
-    if r.status_code == 404:
+    except requests.exceptions.ReadTimeout:
         raise UserError(
+            "Il gateway WhatsApp non ha risposto in tempo: il messaggio potrebbe essere partito. Fai controllare "
+            "la chat prima di riprovare."
+        )
+    except requests.exceptions.RequestException as e:
+        raise InvioNonPartito(f"Gateway WhatsApp (OpenWA) non raggiungibile su {OPENWA_URL}: {type(e).__name__}")
+    if r.status_code in (401, 403):
+        raise InvioNonPartito("Chiave del gateway WhatsApp non valida o senza permessi (OPENWA_API_KEY).")
+    if r.status_code == 404:
+        raise InvioNonPartito(
             f"Il gateway OpenWA non trova la sessione '{OPENWA_SESSION_ID}': "
             f"OPENWA_SESSION_ID deve essere l'ID della sessione, non il nome."
         )
     if r.status_code >= 400:
-        raise UserError(
+        raise InvioNonPartito(
             f"Il gateway OpenWA ha risposto HTTP {r.status_code}: {r.text[:200]} (la sessione è collegata al telefono?)"
         )
 
 
 def _invia_whatsapp_sync(dati: dict) -> None:
-    numero, testo, immagini = dati["numero"], dati["testo"], dati["immagini"]
-    chat = numero.lstrip("+") + "@c.us"
-    if testo:
+    """Invia testo e immagini; ogni parte partita esce da 'dati', così dopo un errore resta solo quella mancante."""
+    chat = dati["numero"].lstrip("+") + "@c.us"
+    if dati["testo"]:
         avanza("Invio del messaggio WhatsApp")
-        _openwa_invia("send-text", {"chatId": chat, "text": testo})
+        _openwa_invia("send-text", {"chatId": chat, "text": dati["testo"]})
+        dati["testo"] = ""
     residuo = ALLEGATI_MAX_MB * 1024 * 1024
-    for i, sorgente in enumerate(immagini, 1):
-        avanza(f"Invio l'immagine {i} di {len(immagini)}", i, len(immagini))
+    totale = len(dati["immagini"])
+    for i in range(1, totale + 1):
+        sorgente = dati["immagini"][0]
+        avanza(f"Invio l'immagine {i} di {totale}", i, totale)
         contenuto, nome, mime = carica_allegato(sorgente, residuo)
         residuo -= len(contenuto)
         if not mime.startswith("image/"):
@@ -75,6 +86,29 @@ def _invia_whatsapp_sync(dati: dict) -> None:
                 "caption": "",
             },
         )
+        dati["immagini"].pop(0)
+
+
+async def _invia_whatsapp(dati: dict, id_conversazione: str | None) -> None:
+    """Invia e, se si ferma a metà, registra e dice cosa è partito e cosa no."""
+    resto = {**dati, "immagini": list(dati["immagini"])}
+    try:
+        await asyncio.to_thread(_invia_whatsapp_sync, resto)
+    except Exception as e:
+        n = len(dati["immagini"]) - len(resto["immagini"])
+        partiti = (["il testo"] if dati["testo"] and not resto["testo"] else []) + ([f"{n} immagini"] if n else [])
+        messaggio = str(e) if isinstance(e, UserError) else f"Invio non riuscito: {type(e).__name__}: {e}"
+        if partiti:
+            registra_invio(f"WHATSAPP a={dati['numero']} immagini={n} (invio incompleto)")
+            messaggio = (
+                f"Invio incompleto: {' e '.join(partiti)} su WhatsApp sono già arrivati, il resto no "
+                f"({nomi_allegati(resto['immagini'])}). {messaggio}"
+            )
+        if isinstance(e, InvioNonPartito):  # il codice nuovo invia solo la parte mancante
+            raise invio_da_ripetere(
+                InvioNonPartito(messaggio), "whatsapp", resto, "invia_whatsapp", id_conversazione
+            ) from e
+        raise UserError(messaggio) from e
 
 
 @tool(
@@ -126,12 +160,14 @@ async def invia_whatsapp(
         )
         frase = f"Mando {cosa} {chi}al numero {telefono_leggibile(numero)}?"
         anteprima = f"A: {numero}\nTesto: {tronca(dati['testo'], 800) or '(nessuno)'}" + (
-            f"\nImmagini: {len(lista)}" if lista else ""
+            f"\nImmagini ({len(lista)}): {nomi_allegati(lista)}" if lista else ""
         )
+        if lista:
+            frase += f" {'Immagini' if len(lista) > 1 else 'Immagine'}: {nomi_allegati(lista)}."
         attesa = await chiedi_conferma(ctx, "whatsapp", dati, frase, anteprima, "invia_whatsapp", id_conversazione)
         if attesa is not None:
             return attesa
-    await asyncio.to_thread(_invia_whatsapp_sync, dati)
+    await _invia_whatsapp(dati, id_conversazione)
     registra_invio(f"WHATSAPP a={dati['numero']} immagini={len(dati['immagini'])}")
     return f"Messaggio WhatsApp inviato al numero {telefono_leggibile(dati['numero'])}" + (
         f" con {len(dati['immagini'])} immagini." if dati["immagini"] else "."

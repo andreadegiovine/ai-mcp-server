@@ -100,7 +100,10 @@ async def cerca_immagini(query: str, numero: int = 4, mostra_anteprime: bool = T
             risultati = await asyncio.wait_for(_immagini_bing(query, n + 4), timeout=35)
         except Exception as e:
             errori.append(f"Bing: {e}")
-    risultati = [r for r in risultati if r.get("immagine", "").startswith("http") and url_consentito(r["immagine"])[0]]
+    # il controllo risolve il nome del sito: fuori dal ciclo principale, che deve restare libero
+    risultati = await asyncio.to_thread(
+        lambda: [r for r in risultati if r.get("immagine", "").startswith("http") and url_consentito(r["immagine"])[0]]
+    )
     if not risultati:
         raise UserError(f"Nessuna immagine trovata per '{query}'. " + "; ".join(errori))
 

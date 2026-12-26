@@ -9,10 +9,11 @@ from typing import Any
 
 from mcp.server.fastmcp import Context
 
+from nucleo import ricorrenze
 from nucleo.configurazione import DATA_DIR, TZ, TZ_NAME, env_bool, env_lista, env_str
 from nucleo.invii import chiedi_conferma, prendi_attesa, registra_invio
 from nucleo.server import FUNZIONALITA, UserError, tool
-from nucleo.utilita import GIORNI_BREVI, fmt_dt, now, parse_data_ora, tronca
+from nucleo.utilita import GIORNI_BREVI, fmt_dt, now, parse_data_ora, solo_ora, tronca
 from nucleo.workspace import IdConversazioneFacoltativo
 
 GOOGLE_SA_FILE = env_str("GOOGLE_SERVICE_ACCOUNT_FILE")
@@ -83,7 +84,7 @@ def _cal_id(calendario: str) -> str:
 
 
 def _evento_dt(campo: dict) -> tuple[datetime, bool]:
-    if "dateTime" in campo:
+    if campo.get("dateTime"):
         return datetime.fromisoformat(campo["dateTime"].replace("Z", "+00:00")).astimezone(TZ), False
     d = date.fromisoformat(campo["date"])
     return datetime(d.year, d.month, d.day, tzinfo=TZ), True
@@ -102,11 +103,16 @@ def _formatta_evento(ev: dict, cal: str) -> str:
             f"{fine:%H:%M}" if fine.date() == inizio.date() else f"{fine:%d/%m %H:%M}"
         )
     riga = f"- {quando} · {ev.get('summary', '(senza titolo)')}"
+    if ev.get("recurrence"):
+        riga += f" · si ripete {ricorrenze.descrivi(ev['recurrence'])}"
     if ev.get("location"):
         riga += f" · luogo: {ev['location']}"
     if ev.get("description"):
         riga += f"\n    {tronca(re.sub(r'<[^>]+>', ' ', ev['description']).strip(), 200)}"
-    riga += f"\n    [id: {ev['id']} · calendario: {cal}]"
+    riga += f"\n    [id: {ev['id']} · calendario: {cal}"
+    if ev.get("recurringEventId"):  # l'id vale solo per questa data; quello della serie per tutte
+        riga += f" · evento ricorrente, id di tutta la serie: {ev['recurringEventId']}"
+    riga += "]"
     return riga
 
 
@@ -182,22 +188,107 @@ async def calendario_eventi(
     )
 
 
-def _corpo_tempi(inizio: str, fine: str, durata_minuti: int, tutto_il_giorno: bool) -> tuple[dict, dict]:
-    dt_i, ha_ora = parse_data_ora(inizio)
-    if tutto_il_giorno or not ha_ora:
-        d_f = parse_data_ora(fine)[0].date() + timedelta(days=1) if fine.strip() else dt_i.date() + timedelta(days=1)
-        if d_f <= dt_i.date():
-            raise UserError("La data di fine deve essere successiva all'inizio.")
-        return {"date": dt_i.date().isoformat()}, {"date": d_f.isoformat()}
-    if fine.strip():
-        dt_f, ha_ora_f = parse_data_ora(fine, riferimento=dt_i)
-        if not ha_ora_f:
+def _campo_giorno(giorno: date) -> dict:
+    return {"date": giorno.isoformat()}
+
+
+def _campo_ora(quando: datetime) -> dict:
+    return {"dateTime": quando.isoformat(), "timeZone": TZ_NAME}
+
+
+def _fine_evento(fine: str, inizio: datetime) -> datetime:
+    """Fine di un evento con orario; la sola ora si riferisce al giorno dell'inizio ('22:00' - '1:00' = notte dopo)."""
+    if not solo_ora(fine):
+        dt, ha_ora = parse_data_ora(fine)
+        if not ha_ora:
             raise UserError("Indica anche l'ora di fine (o usa durata_minuti).")
     else:
-        dt_f = dt_i + timedelta(minutes=max(1, int(durata_minuti or 60)))
-    if dt_f <= dt_i:
+        dt = parse_data_ora(fine, riferimento=inizio)[0]
+        if dt.date() != inizio.date():
+            dt = dt.replace(year=inizio.year, month=inizio.month, day=inizio.day)
+        if dt <= inizio:
+            # 'dalle 15 alle 4' è le 16; '04:00' e 'le 4 di notte' sono il giorno dopo
+            nel_pomeriggio = dt + timedelta(hours=12)
+            if (
+                nel_pomeriggio > inizio
+                and dt.hour < 12
+                and re.fullmatch(r"(?:alle |le )?[1-9]\S*", fine.strip().lower())
+            ):
+                dt = nel_pomeriggio
+            else:
+                dt += timedelta(days=1)
+    if dt <= inizio:
         raise UserError("La fine deve essere successiva all'inizio.")
-    return ({"dateTime": dt_i.isoformat(), "timeZone": TZ_NAME}, {"dateTime": dt_f.isoformat(), "timeZone": TZ_NAME})
+    return dt
+
+
+def _corpo_tempi(
+    inizio: str, fine: str, durata_minuti: int, tutto_il_giorno: bool, ripeti: str = ""
+) -> tuple[dict, dict, list[str]]:
+    """Campi 'start' ed 'end' di Google Calendar e regola di ripetizione."""
+    dt_i, ha_ora = parse_data_ora(inizio, futuro=True)  # 'alle 9' detto la sera è domani
+    intero = tutto_il_giorno or not ha_ora
+    regole = []
+    if ripeti.strip() and ripeti.strip().lower() not in ricorrenze.NESSUNA:
+        prima = dt_i
+        regola, dt_i = ricorrenze.interpreta(ripeti, dt_i, intero)
+        regole = [regola]
+        if dt_i != prima and fine.strip() and not solo_ora(fine):
+            raise UserError(
+                f"L'inizio ({fmt_dt(prima)}) non è un giorno previsto dalla ripetizione '{ripeti}': indica come "
+                "inizio la prima data giusta, oppure usa durata_minuti al posto di 'fine'."
+            )
+    if intero:
+        d_f = parse_data_ora(fine)[0].date() if fine.strip() and not solo_ora(fine) else dt_i.date()
+        if d_f < dt_i.date():
+            raise UserError("La data di fine deve essere successiva all'inizio.")
+        return _campo_giorno(dt_i.date()), _campo_giorno(d_f + timedelta(days=1)), regole
+    dt_f = _fine_evento(fine, dt_i) if fine.strip() else dt_i + timedelta(minutes=max(1, int(durata_minuti or 60)))
+    return _campo_ora(dt_i), _campo_ora(dt_f), regole
+
+
+def _tempi_modificati(ev: dict, inizio: str, fine: str, durata_minuti: int, tutto_il_giorno: bool) -> dict:
+    """Nuovi 'start' ed 'end': la parte non indicata (giorno, ora o durata) resta quella dell'evento."""
+    vecchio_i, intero = _evento_dt(ev["start"])
+    vecchio_f, _ = _evento_dt(ev["end"])
+    nuovo_i, ha_ora = vecchio_i, not intero
+    if inizio.strip():
+        if solo_ora(inizio):  # 'alle 17': stesso giorno
+            nuovo_i, ha_ora = parse_data_ora(inizio, riferimento=vecchio_i)[0], True
+            nuovo_i = nuovo_i.replace(year=vecchio_i.year, month=vecchio_i.month, day=vecchio_i.day)
+        else:
+            nuovo_i, con_ora = parse_data_ora(inizio, futuro=True)
+            if not con_ora and not intero:  # 'domani': stessa ora
+                nuovo_i = nuovo_i.replace(hour=vecchio_i.hour, minute=vecchio_i.minute)
+            ha_ora = con_ora or not intero
+    elif intero and fine.strip() and (solo_ora(fine) or parse_data_ora(fine)[1]) and not tutto_il_giorno:
+        raise UserError("L'evento dura tutto il giorno: per dargli un orario indica anche l'ora di inizio.")
+
+    if tutto_il_giorno or not ha_ora:
+        giorni = max(1, (vecchio_f.date() - vecchio_i.date()).days) if intero else 1
+        ultimo = nuovo_i.date() + timedelta(days=giorni - 1)
+        if fine.strip() and not solo_ora(fine):
+            ultimo = parse_data_ora(fine)[0].date()
+        if ultimo < nuovo_i.date():
+            raise UserError("La data di fine deve essere successiva all'inizio.")
+        start, end = _campo_giorno(nuovo_i.date()), _campo_giorno(ultimo + timedelta(days=1))
+    else:
+        if not fine.strip():
+            nuovo_f = nuovo_i + (
+                timedelta(minutes=max(1, int(durata_minuti or 60))) if intero else vecchio_f - vecchio_i
+            )
+        elif not solo_ora(fine) and not parse_data_ora(fine)[1] and not intero:  # solo il giorno: stessa ora
+            giorno = parse_data_ora(fine)[0]
+            nuovo_f = giorno.replace(hour=vecchio_f.hour, minute=vecchio_f.minute)
+            if nuovo_f <= nuovo_i:
+                raise UserError("La fine deve essere successiva all'inizio.")
+        else:
+            nuovo_f = _fine_evento(fine, nuovo_i)
+        start, end = _campo_ora(nuovo_i), _campo_ora(nuovo_f)
+    if intero != ("date" in start):  # passando da giornata intera a orario (o viceversa) il campo vecchio va tolto
+        vuoto = {"date": None} if intero else {"dateTime": None, "timeZone": None}
+        start, end = {**start, **vuoto}, {**end, **vuoto}
+    return {"start": start, "end": end}
 
 
 def _promemoria(minuti: int) -> dict:
@@ -214,13 +305,16 @@ async def _crea_evento(
     luogo: str,
     promemoria_minuti: int | None,
     calendario: str,
+    ripeti: str = "",
 ) -> str:
     if not titolo.strip():
         raise UserError("Per creare un evento il titolo è obbligatorio.")
     if not inizio.strip():
         raise UserError("Per creare un evento indica l'inizio (es. 'domani 9:30').")
-    start, end = _corpo_tempi(inizio, fine, durata_minuti, tutto_il_giorno)
+    start, end, regole = _corpo_tempi(inizio, fine, durata_minuti, tutto_il_giorno, ripeti)
     corpo: dict[str, Any] = {"summary": titolo.strip(), "start": start, "end": end}
+    if regole:
+        corpo["recurrence"] = regole
     if descrizione:
         corpo["description"] = descrizione
     if luogo:
@@ -245,6 +339,9 @@ async def _modifica_evento(
     luogo: str | None,
     promemoria_minuti: int | None,
     calendario: str,
+    durata_minuti: int = 60,
+    tutto_il_giorno: bool = False,
+    ripeti: str = "",
 ) -> str:
     cal = _cal_id(calendario)
     patch: dict[str, Any] = {}
@@ -256,21 +353,29 @@ async def _modifica_evento(
         patch["location"] = luogo
     if promemoria_minuti is not None:
         patch["reminders"] = _promemoria(promemoria_minuti)
-    if inizio.strip() or fine.strip():
+    if inizio.strip() or fine.strip() or tutto_il_giorno or ripeti.strip():
         ev = await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.events().get(calendarId=cal, eventId=event_id))
-        vecchio_i, intero = _evento_dt(ev["start"])
-        vecchio_f, _ = _evento_dt(ev["end"])
-        durata = int((vecchio_f - vecchio_i).total_seconds() // 60)
-        if intero:
-            i_txt = inizio.strip() or vecchio_i.date().isoformat()
-            f_txt = (
-                fine.strip()
-                or (parse_data_ora(i_txt)[0].date() + timedelta(days=max(1, durata // 1440) - 1)).isoformat()
-            )
-            patch["start"], patch["end"] = _corpo_tempi(i_txt, f_txt, 0, True)
-        else:
-            i_txt = inizio.strip() or vecchio_i.isoformat()
-            patch["start"], patch["end"] = _corpo_tempi(i_txt, fine, durata, False)
+        if inizio.strip() or fine.strip() or tutto_il_giorno:
+            patch |= _tempi_modificati(ev, inizio, fine, durata_minuti, tutto_il_giorno)
+        if ripeti.strip():
+            if ev.get("recurringEventId"):
+                raise UserError(
+                    "Questa è una sola data di un evento ricorrente: per cambiare la ripetizione usa come event_id "
+                    f"quello della serie, '{ev['recurringEventId']}'."
+                )
+            if ripeti.strip().lower() in ricorrenze.NESSUNA:
+                patch["recurrence"] = []
+            else:
+                campo = patch.get("start") or ev["start"]
+                da, intero = _evento_dt(campo)
+                regola, prima = ricorrenze.interpreta(ripeti, da, intero)
+                patch["recurrence"] = [regola]
+                if prima != da:  # la prima data deve essere una di quelle previste
+                    spostamento = {"start": campo, "end": patch.get("end") or ev["end"]}
+                    patch |= _tempi_modificati(spostamento, prima.date().isoformat(), "", 60, False)
+                elif not intero:
+                    patch.setdefault("start", _campo_ora(da))  # con il fuso, che Google esige per le ripetizioni
+                    patch.setdefault("end", _campo_ora(_evento_dt(ev["end"])[0]))
     if not patch:
         raise UserError("Nessuna modifica indicata.")
     ev = await asyncio.to_thread(
@@ -287,7 +392,9 @@ async def _modifica_evento(
         "Per creare servono 'titolo' e 'inizio' (es. '2026-11-20 15:00' o 'domani 9:30'); 'fine' è facoltativa "
         "(altrimenti durata_minuti, default 60); se l'inizio non ha ora o tutto_il_giorno=true l'evento dura "
         "l'intera giornata. Per modificare indica solo i campi da cambiare: se cambi solo 'inizio' la durata resta "
-        "quella originale. promemoria_minuti aggiunge una notifica (es. 30)."
+        "quella originale. promemoria_minuti aggiunge una notifica (es. 30). ripeti rende l'evento ricorrente: "
+        "'ogni giorno', 'ogni lunedì e giovedì', 'ogni 2 settimane', 'ogni mese', 'ogni anno', anche con "
+        "'fino al 30/6/2027' o 'per 10 volte'; 'no' toglie la ripetizione."
     ),
     group="calendar",
     annunci=[
@@ -309,10 +416,21 @@ async def calendario_salva_evento(
     luogo: str | None = None,
     promemoria_minuti: int | None = None,
     calendario: str = "",
+    ripeti: str = "",
 ) -> str:
     if event_id.strip():
         return await _modifica_evento(
-            event_id.strip(), titolo, inizio, fine, descrizione, luogo, promemoria_minuti, calendario
+            event_id.strip(),
+            titolo,
+            inizio,
+            fine,
+            descrizione,
+            luogo,
+            promemoria_minuti,
+            calendario,
+            durata_minuti,
+            tutto_il_giorno,
+            ripeti,
         )
     return await _crea_evento(
         titolo,
@@ -324,6 +442,7 @@ async def calendario_salva_evento(
         luogo or "",
         promemoria_minuti,
         calendario,
+        ripeti,
     )
 
 
@@ -359,7 +478,14 @@ async def calendario_elimina_evento(
             raise UserError("Indica l'event_id dell'evento da eliminare (vedi calendario_eventi).")
         ev = await asyncio.to_thread(CALENDARIO.esegui, lambda s: s.events().get(calendarId=cal, eventId=event_id))
         dati = {"cal": cal, "event_id": event_id, "titolo": ev.get("summary", "")}
-        frase = f"Elimino l'evento «{dati['titolo'] or 'senza titolo'}» dal calendario?"
+        nome = f"«{dati['titolo'] or 'senza titolo'}»"
+        if ev.get("recurrence"):
+            frase = f"Elimino l'evento ricorrente {nome} e tutte le sue ripetizioni dal calendario?"
+        elif ev.get("recurringEventId"):
+            quando = _evento_dt(ev["start"])[0]
+            frase = f"Elimino dal calendario l'evento {nome} solo per il {quando:%d/%m/%Y}? Le altre date restano."
+        else:
+            frase = f"Elimino l'evento {nome} dal calendario?"
         attesa = await chiedi_conferma(
             ctx,
             "calendario_elimina",

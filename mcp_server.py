@@ -33,7 +33,7 @@ import os
 import sys
 from pathlib import Path
 
-from nucleo import echo_bridge, eventi_echo, manutenzione, sandbox
+from nucleo import echo_bridge, esecutori, eventi_echo, manutenzione, salute, sandbox
 from nucleo.brani_locali import BRANI, PREFISSO_MUSICA
 from nucleo.browser import BROWSER
 from nucleo.configurazione import (
@@ -71,8 +71,17 @@ VERSIONE = manutenzione.versione()
 async def health(request):
     from starlette.responses import JSONResponse
 
+    # sempre HTTP 200: il server risponde, 'stato' dice se funziona anche ciò da cui dipende
+    servizi = await salute.servizi()
     return JSONResponse(
-        {"stato": "ok", "versione": VERSIONE, "tool": len(REGISTERED_TOOLS), "ora": now().isoformat(timespec="seconds")}
+        {
+            "stato": "ok" if all(v == "ok" for v in servizi.values()) else "degradato",
+            "versione": VERSIONE,
+            "tool": len(REGISTERED_TOOLS),
+            "servizi": servizi,
+            "yt_dlp": salute.versione_ytdlp()[0],
+            "ora": now().isoformat(timespec="seconds"),
+        }
     )
 
 
@@ -118,17 +127,23 @@ async def avvio() -> None:
     logger.info(f"Server MCP versione {VERSIONE}")
     if not sandbox.proteggi_processo():
         logger.warning("Impossibile proteggere il processo: i comandi dell'agente potrebbero leggerne l'ambiente.")
+    esecutori.prepara()
     prepara_cartelle()
     problemi = controlla_permessi()
     if problemi:
         logger.error(f"Permessi insufficienti su: {', '.join(problemi[:5])}. {suggerimento_permessi()}")
-    TIMER.avvia()
-    if FUNZIONALITA.get("hass"):
-        PROGRAMMATE.avvia()
+    for nome, avvia in (("timer", TIMER.avvia), ("azioni programmate", PROGRAMMATE.avvia)):
+        if nome == "timer" or FUNZIONALITA.get("hass"):
+            try:
+                avvia()
+            except Exception as e:  # un archivio illeggibile non deve impedire l'avvio di tutto il resto
+                logger.error(f"Ripristino non riuscito ({nome}): {e}")
     if FUNZIONALITA.get("music"):
         BRANI.pulisci(avvio=True)
         LETTORE.avvia_monitor()
         LETTORE.preriscalda()
+        if avviso := salute.avviso_ytdlp():
+            logger.warning(avviso)
     if FUNZIONALITA["terminal"]:
         disponibile, motivo = await asyncio.to_thread(sandbox.sandbox_disponibile)
         if disponibile:
@@ -208,6 +223,9 @@ def main() -> None:
         print(f"Workspace: {WORKSPACE_DIR}  Dati: {DATA_DIR}")
         print(f"Versione: {VERSIONE}")
         print(manutenzione.spazio_occupato())
+        print(f"yt-dlp: {salute.versione_ytdlp()[0] or 'non installato'}")
+        if avviso := salute.avviso_ytdlp():
+            print(f"  {avviso}")
         print(f"Bridge Echo: {echo_bridge.ECHO_BRIDGE_URL or 'non configurato'}")
         if echo_bridge.attivo():
             try:

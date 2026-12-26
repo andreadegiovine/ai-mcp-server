@@ -2,8 +2,11 @@
 
 import asyncio
 import contextlib
-import re
+import os
+import time
+from pathlib import Path
 
+import regex as modulo_regex
 from mcp.server.fastmcp import Context
 
 from nucleo.avanzamento import avanza
@@ -14,6 +17,34 @@ from tools.lettura_documenti import NOMI_TIPI, estrai_testo_documento, tipo_docu
 
 # Lunghezza massima del testo restituito da file_leggi in una volta (i modelli locali hanno un contesto piccolo)
 FILE_LEGGI_MAX_CARATTERI = env_int("FILE_LEGGI_MAX_CARATTERI", 16000)
+# Tempo massimo di una ricerca con file_cerca: un'espressione regolare sfortunata può non finire mai
+CERCA_MAX_SECONDI = 30
+
+
+def _controlla_filtro(filtro: str) -> str:
+    """Il filtro è un glob dentro la cartella: niente percorsi assoluti o '..'."""
+    filtro = (filtro or "*").strip() or "*"
+    if filtro.startswith(("/", "~")) or ".." in filtro.replace("\\", "/").split("/"):
+        raise UserError(f"Filtro non valido: '{filtro}'. Usa un filtro come '*.py' o '**/*.md'.")
+    return filtro
+
+
+class _TempoScaduto(Exception):
+    pass
+
+
+def _corrisponde(rx, riga: str, scadenza: float) -> bool:
+    """Come rx.search, ma entro la scadenza; concurrent=True lascia lavorare il resto del server nel frattempo."""
+    try:
+        return bool(rx.search(riga, timeout=max(0.001, scadenza - time.monotonic()), concurrent=True))
+    except TimeoutError:  # è anche un OSError: qui non va confuso con un file illeggibile
+        raise _TempoScaduto from None
+
+
+def _dentro(p: Path, radice: Path) -> bool:
+    """False per i collegamenti che portano fuori dalla cartella di lavoro."""
+    reale = Path(os.path.realpath(p))
+    return reale == radice or radice in reale.parents
 
 
 @tool(
@@ -157,7 +188,17 @@ async def file_modifica(
         raise UserError("testo_vecchio non può essere vuoto.")
     if not await asyncio.to_thread(p.is_file):
         raise UserError(f"File non trovato: {percorso}")
-    contenuto = await asyncio.to_thread(p.read_text, encoding="utf-8")
+    dati = await asyncio.to_thread(p.read_bytes)
+    if b"\x00" in dati:
+        raise UserError(f"{percorso} non è un file di testo.")
+    try:
+        contenuto, codifica = dati.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        contenuto, codifica = dati.decode("latin-1"), "latin-1"  # conserva ogni byte che non si modifica
+    if "\r\n" in contenuto and testo_vecchio not in contenuto:  # file Windows: gli a capo restano i suoi
+        testo_vecchio, testo_nuovo = (modulo_regex.sub("\r?\n", "\r\n", t) for t in (testo_vecchio, testo_nuovo))
+    elif "\r\n" in contenuto and "\n" not in contenuto.replace("\r\n", ""):
+        testo_nuovo = modulo_regex.sub("\r?\n", "\r\n", testo_nuovo)
     n = contenuto.count(testo_vecchio)
     if n == 0:
         raise UserError("testo_vecchio non trovato nel file (controlla spazi e a capo; rileggi con file_leggi).")
@@ -170,7 +211,13 @@ async def file_modifica(
         if tutte_le_occorrenze
         else contenuto.replace(testo_vecchio, testo_nuovo, 1)
     )
-    await asyncio.to_thread(p.write_text, nuovo, encoding="utf-8")
+    try:
+        nuovi_dati = nuovo.encode(codifica)
+    except UnicodeEncodeError:
+        raise UserError(
+            f"{percorso} non è in UTF-8: il testo nuovo contiene caratteri che non può contenere."
+        ) from None
+    await asyncio.to_thread(p.write_bytes, nuovi_dati)
     riga = contenuto[: contenuto.index(testo_vecchio)].count("\n") + 1
     quante = n if tutte_le_occorrenze else 1
     return f"Modificato {relativo(p, base)}: {quante} sostituzione/i (prima alla riga {riga})."
@@ -179,16 +226,19 @@ async def file_modifica(
 async def _elenca_file(percorso: str, pattern: str, id_conversazione: str | None) -> str:
     radice = cartella_lavoro(id_conversazione)
     base = percorso_workspace(percorso, radice)
+    pattern = _controlla_filtro(pattern)
 
     def _elenca() -> list[str]:
         if not base.is_dir():
             raise UserError(f"Cartella non trovata: {percorso}")
         voci = []
-        for p in sorted(base.glob(pattern or "*")):
+        for p in sorted(base.glob(pattern)):
             if any(x in (".git", "__pycache__", "node_modules", ".tmp") for x in p.relative_to(base).parts[:-1]):
                 continue
             rel = relativo(p, radice)
-            if p.is_dir():
+            if not _dentro(p, radice):
+                voci.append(f"   {rel}  (collegamento fuori dalla cartella: non accessibile)")
+            elif p.is_dir():
                 voci.append(f"{rel}/")
             else:
                 with contextlib.suppress(OSError):
@@ -235,17 +285,22 @@ async def file_cerca(
         return await _elenca_file(percorso, filtro_file, id_conversazione)
     radice = cartella_lavoro(id_conversazione)
     base = percorso_workspace(percorso, radice)
+    filtro_file = _controlla_filtro(filtro_file)
     try:
-        rx = re.compile(regex, re.I if ignora_maiuscole else 0)
-    except re.error as e:
+        # stessa sintassi del modulo re, ma con un tempo massimo e senza bloccare il resto del server
+        rx = modulo_regex.compile(regex, modulo_regex.I if ignora_maiuscole else 0)
+    except modulo_regex.error as e:
         raise UserError(f"Regex non valida: {e}")
+    scadenza = time.monotonic() + CERCA_MAX_SECONDI
 
     def _cerca() -> list[str]:
         trovati = []
-        files = [base] if base.is_file() else base.rglob(filtro_file or "*")
+        files = [base] if base.is_file() else base.rglob(filtro_file)
         esaminati = 0
         for f in files:
             if not f.is_file() or any(x in f.parts for x in (".git", "node_modules", "__pycache__")):
+                continue
+            if not _dentro(f, radice):
                 continue
             esaminati += 1
             avanza(f"Cerco nei file: {esaminati} esaminati, {len(trovati)} corrispondenze", esaminati)
@@ -255,7 +310,7 @@ async def file_cerca(
                 with open(f, encoding="utf-8", errors="strict") as fh:
                     try:
                         for n, riga in enumerate(fh, 1):
-                            if rx.search(riga):
+                            if _corrisponde(rx, riga, scadenza):
                                 trovati.append(f"{relativo(f, radice)}:{n}: {riga.rstrip()[:300]}")
                                 if len(trovati) >= 200:
                                     return trovati
@@ -263,7 +318,13 @@ async def file_cerca(
                         continue
         return trovati
 
-    trovati = await asyncio.to_thread(_cerca)
+    try:
+        trovati = await asyncio.to_thread(_cerca)
+    except _TempoScaduto:
+        raise UserError(
+            f"Ricerca interrotta dopo {CERCA_MAX_SECONDI} secondi: usa un'espressione più semplice, "
+            "un 'percorso' più preciso o un 'filtro_file'."
+        ) from None
     if not trovati:
         return f"Nessuna corrispondenza per /{regex}/."
     return f"{len(trovati)} corrispondenze{' (limite 200)' if len(trovati) >= 200 else ''}:\n" + "\n".join(trovati)

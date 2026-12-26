@@ -529,7 +529,7 @@
   "annotations": {
    "title": "Clona un repository GitHub"
   },
-  "description": "Clona nel workspace un repository GitHub autorizzato (es. 'utente/progetto'), opzionalmente su un ramo. Poi puoi modificarlo con i tool sui file o con il terminale, e salvare le modifiche con github_commit e github_push. Lavora nella cartella della conversazione (id_conversazione).",
+  "description": "Clona nel workspace un repository GitHub autorizzato (es. 'utente/progetto'), opzionalmente su un ramo. Se è già clonato scarica le novità da GitHub (pull) senza toccare le modifiche locali. Poi puoi modificarlo con i tool sui file o con il terminale, e salvare le modifiche con github_commit e github_push. Lavora nella cartella della conversazione (id_conversazione).",
   "inputSchema": {
    "properties": {
     "cartella": {
@@ -1451,7 +1451,7 @@
   "annotations": {
    "title": "Controlla musica"
   },
-  "description": "Controlla la riproduzione musicale. azione: 'stato' (brano in corso, Echo, volume e prossimi brani: per 'che canzone è questa?'), 'accoda' (richiesta = brano da suonare subito dopo quello attuale, es. 'dopo metti Volare'; se non c'è musica lo avvia), 'pausa', 'riprendi', 'stop', 'successivo' (salta), 'precedente', 'volume' (valore 0-100), 'alza_volume' / 'abbassa_volume' (valore = passo, default 10), 'radio_on' / 'radio_off' (continua o no con brani simili), 'spegni_tra' (valore = minuti, 0 annulla: ferma la musica dopo quel tempo, es. 'spegni la musica tra mezz'ora').",
+  "description": "Controlla la riproduzione musicale. azione: 'stato' (brano in corso, Echo, volume e prossimi brani: per 'che canzone è questa?'), 'accoda' (richiesta = brano da suonare subito dopo quello attuale, es. 'dopo metti Volare'; se non c'è musica lo avvia), 'pausa', 'riprendi', 'stop', 'successivo' (salta), 'precedente', 'volume' (valore da 0 a 10 come sull'Echo; oltre 10 è una percentuale), 'alza_volume' / 'abbassa_volume' (valore = di quanti livelli su 10, default 1), 'radio_on' / 'radio_off' (continua o no con brani simili), 'spegni_tra' (valore = minuti, 0 annulla: ferma la musica dopo quel tempo, es. 'spegni la musica tra mezz'ora').",
   "inputSchema": {
    "properties": {
     "azione": {

@@ -1,6 +1,7 @@
 """Test end-to-end: area echo_bridge."""
 
 from comune import (
+    DATA,
     asyncio,
     check,
     mocks,
@@ -30,7 +31,7 @@ async def esegui(k):
     annullati = [c[1]["name"] for c in B["calls"] if c[0] in ("timers", "alarms") and c[1].get("action") == "cancel"]
     check(
         "annullamento propagato all'Echo",
-        len(annullati) == 2 and all(t["name"] == "pasta" for t in B["timers"]),
+        len(annullati) == 3 and all(t["name"] == "pasta" for t in B["timers"]),
         (annullati, B["timers"]),
     )
     check("timer suonato sull'Echo: nessun annuncio doppio", not B["announces"], B["announces"])
@@ -68,3 +69,43 @@ async def esegui(k):
         (B["announces"], B["notifies"]),
     )
     B["dnd"] = False
+
+    # --- bridge irraggiungibile durante l'annullamento, timer cambiati a voce, archivio rovinato ---
+    import time
+
+    import tools.timer as t_timer
+    from nucleo.utilita import JsonStore
+
+    await call("timer_imposta", orario="domani 7:00", etichetta="treno")
+    url, t_timer.echo_bridge.ECHO_BRIDGE_URL = t_timer.echo_bridge.ECHO_BRIDGE_URL, "http://127.0.0.1:1"
+    t = testo(await call("timer_gestisci", azione="annulla", id_o_etichetta="treno"))
+    t_timer.echo_bridge.ECHO_BRIDGE_URL = url
+    check(
+        "annullamento con il bridge spento: non dice che è annullata",
+        "NON annullati" in t and "Annullati:" not in t and any(x["name"] == "treno" for x in B["alarms"]),
+        t,
+    )
+    t = testo(await call("timer_gestisci", azione="annulla", id_o_etichetta="treno"))
+    check("annullamento ripetuto con il bridge acceso", "Annullati:" in t and not B["alarms"], (t, B["alarms"]))
+
+    await call("timer_imposta", durata="2s", etichetta="tisana")
+    voce = next(x for x in B["timers"] if x["name"] == "tisana")
+    voce["_fine"] += 600  # "aggiungi dieci minuti" detto all'Echo
+    t = testo(await call("timer_gestisci"))
+    check("timer allungato a voce: tempo aggiornato", "«tisana»" in t and "mancano 10 min" in t, t)
+    interno = next(x for x in t_timer.TIMER.timer.values() if x["etichetta"] == "tisana")
+    interno["fine"] = time.time() - 1  # il server crede che sia finito
+    ancora = await t_timer.TIMER._ancora_sull_echo(interno)
+    check("timer allungato a voce: non scade prima del tempo", ancora and interno["fine"] > time.time() + 500, interno)
+    voce["active"], voce["seconds_left"] = False, 400
+    t = testo(await call("timer_gestisci"))
+    check("timer in pausa sull'Echo", "in pausa, mancano 6 min 40 s" in t, t)
+    await call("timer_gestisci", azione="annulla", id_o_etichetta="tisana")
+
+    altro = t_timer.GestoreTimer()
+    altro.store = JsonStore(DATA / "timer_prova.json", {"attivi": [], "scaduti": []})
+    buono = {"id": "ab", "tipo": "timer", "etichetta": "x", "durata": 900, "fine": time.time() + 900}
+    altro.store.save({"attivi": [{"id": "rotto"}, None, buono], "scaduti": [3]})
+    altro.avvia()
+    check("archivio dei timer rovinato: restano quelli validi", list(altro.timer) == ["ab"], altro.timer)
+    altro.ferma()

@@ -104,6 +104,10 @@ async def esegui(k):
     check("alza il volume di 3 = +30%", "(20% → 50%)" in t and "Volume a 5." in t, t)
     t = testo(await call("musica_controlla", azione="volume", valore=20))
     check("volume oltre 10 già in percentuale", "(50% → 20%)" in t, t)
+    t = testo(await call("musica_controlla", azione="alza_volume", valore=10))
+    check("alza il volume con valore=10: 10 punti, non al massimo", "(20% → 30%)" in t, t)
+    t = testo(await call("musica_controlla", azione="abbassa_volume", valore=10))
+    check("abbassa il volume con valore=10: 10 punti", "(30% → 20%)" in t, t)
     t = testo(await call("musica_controlla", azione="abbassa_volume"))
     check("abbassa volume di un livello", "(20% → 10%)" in t and "Volume a 1." in t, t)
     check(
@@ -190,6 +194,8 @@ async def esegui(k):
         stati == {"bridge precedente": "idle", "finito": "finito", "senza motivo": "fermato", "pausa": "paused"},
         stati,
     )
+    await _brani_guasti(call, L, YT, B, avvii)
+    await _riavvio(call, L, B, avvii)
     t = testo(await call("musica_riproduci", richiesta="x", echo="bagno"))
     check("Echo inesistente", "Nessun Echo" in t and "Echo Cucina" in t, t)
 
@@ -232,3 +238,102 @@ async def esegui(k):
             and opts.get("youtube_include_hls_manifest") is False,
             {k: opts.get(k) for k in ("cachedir", "youtube_include_dash_manifest")},
         )
+
+
+def _eta(vid):
+    raise RuntimeError(f"ERROR: [youtube] {vid}: Sign in to confirm your age. This video may be inappropriate.")
+
+
+async def _brani_guasti(call, L, YT, B, avvii):
+    """Primo risultato non riproducibile, richieste fallite o interrotte mentre suona altro."""
+    originale = YT.stream
+    n = len(avvii())
+    L._cache_audio.clear()
+    YT.stream = lambda v: _eta(v) if v.startswith("A") else originale(v)
+    t = testo(await call("musica_riproduci", richiesta="queen", simili=False))
+    check(
+        "primo risultato non riproducibile: parte il secondo",
+        avvii()[n:] == ["Z" * 11] and "Ecco Altro di X." in t and "non è riproducibile" in t,
+        (avvii()[n:], t),
+    )
+    YT.stream = _eta
+    L._cache_audio.clear()
+    t = testo(await call("musica_riproduci", richiesta="queen"))
+    stato = testo(await call("musica_controlla"))
+    check(
+        "nessun risultato riproducibile: motivo in italiano, la musica di prima continua",
+        "verifica dell'età" in t and "Sign in" not in t and "«Altro»" in stato and B["music"]["state"] == "playing",
+        (t, stato),
+    )
+
+    def lento(v):
+        time.sleep(0.6)
+        return originale(v)
+
+    YT.stream = lento
+    richiesta = asyncio.create_task(L.riproduci("queen", "", False))
+    await asyncio.sleep(0.3)
+    richiesta.cancel()
+    await asyncio.gather(richiesta, return_exceptions=True)
+    stato = testo(await call("musica_controlla"))
+    check(
+        "richiesta interrotta durante la preparazione: suona e risulta ancora il brano di prima",
+        "«Altro»" in stato and "Bohemian" not in stato and B["music"]["url"].endswith("Z.m4a"),
+        stato,
+    )
+    L._cache_audio.clear()
+    richiesta = asyncio.create_task(L.riproduci("queen", "", False))
+    await asyncio.sleep(0.3)
+    await call("musica_controlla", azione="stop")
+    t = await richiesta
+    check("stop mentre il brano si prepara: non parte", "annullato" in t and B["music"]["state"] == "idle", t)
+    YT.stream = originale
+    url, t_musica.echo_bridge.ECHO_BRIDGE_URL = t_musica.echo_bridge.ECHO_BRIDGE_URL, "http://127.0.0.1:1"
+    try:
+        t = testo(await call("musica_riproduci", richiesta="queen"))
+        t2 = testo(await call("musica_controlla", azione="stop"))
+    finally:
+        t_musica.echo_bridge.ECHO_BRIDGE_URL = url
+    check("bridge spento: errore chiaro e nessuna coda a metà", "non raggiungibile" in t and not L.attivo, (t, t2))
+
+
+async def _riavvio(call, L, B, avvii):
+    """Un secondo lettore con lo stesso archivio fa la parte del server riavviato."""
+    await call("musica_riproduci", richiesta="queen")
+    await asyncio.sleep(2.5)
+    L.backend.ultima_posizione = 120.0
+    L._salva(subito=True)
+    if L._monitor:
+        L._monitor.cancel()
+    L.attivo = False
+    nuovo = t_musica.LettoreMusicale()
+    nuovo.yt = L.yt
+    await nuovo._ripristina()
+    check(
+        "riavvio: coda, brano ed Echo ritrovati",
+        nuovo.attivo and len(nuovo.coda) >= 4 and nuovo.corrente == L.corrente and nuovo.backend.echo == "Echo Cucina",
+        (nuovo.attivo, nuovo.coda[:2], nuovo.backend and nuovo.backend.echo),
+    )
+    n = len(avvii())
+    B["music"].update(state="idle", reason="finished")  # il flusso servito dal vecchio processo si è interrotto
+    await nuovo._controlla_avanzamento()
+    ripresa = [c[1] for c in B["calls"] if c[0] == "music" and c[1].get("action") == "play"][-1]
+    check(
+        "riavvio: il brano interrotto riparte da dov'era",
+        avvii()[n:] == ["A" * 11] and ripresa.get("seek") == 120,
+        (avvii()[n:], ripresa),
+    )
+    dati = L.archivio.load()
+    L.archivio.save({**dati, "salvato": time.time() - 3600})
+    tardi = t_musica.LettoreMusicale()
+    tardi.yt = L.yt
+    await tardi._ripristina()
+    check(
+        "riavvio dopo un'ora: la coda c'è ma la musica non riparte da sola", tardi.coda and not tardi.attivo, tardi.coda
+    )
+    L.archivio.path.write_text('{"coda": [{"boh": 1}], "indice": "x"}')
+    rotto = t_musica.LettoreMusicale()
+    await rotto._ripristina()
+    check("coda salvata illeggibile: ignorata", rotto.backend is None and not rotto.coda)
+    await call("musica_controlla", azione="stop")
+    L.avvia_monitor()

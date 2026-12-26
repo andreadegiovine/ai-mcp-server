@@ -95,6 +95,22 @@ async def esegui(k):
         "DuckDuckGo" in t and "Risultato A" in t and "Annuncio" not in t and "Dup" not in t,
         t,
     )
+    # dopo un captcha Google si salta per un po'
+    prove = []
+
+    async def g_captcha(q):
+        prove.append(q)
+        raise t_ricerca.GoogleBlocca("Google ha mostrato un captcha")
+
+    t_ricerca._cerca_google = g_captcha
+    t_ricerca._google.update(errori=0, riprova_dal=0.0)
+    await call("cerca_online", query="uno")
+    t = testo(await call("cerca_online", query="due"))
+    check("cerca_online: dopo il captcha non riprova Google ogni volta", prove == ["uno"] and "Risultato A" in t, prove)
+    t_ricerca._google["riprova_dal"] = 0.0
+    await call("cerca_online", query="tre")
+    check("cerca_online: Google riprovato dopo la pausa", prove == ["uno", "tre"], prove)
+    t_ricerca._google.update(errori=0, riprova_dal=0.0)
     check(
         "decodifica redirect Bing",
         t_ricerca._pulisci_url_risultato(

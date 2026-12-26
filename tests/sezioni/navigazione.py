@@ -103,6 +103,40 @@ async def esegui(k):
         (t, mocks.NAV_RICEVUTI),
     )
 
+    # link e moduli che aprono una nuova scheda
+    await t_nav.naviga_apri(url=N + "/schede", id_conversazione=conv)
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Nuova scheda", id_conversazione=conv))
+    check("link in una nuova scheda: si continua lì", "Titolo: Pagina 2" in t, t)
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Torna a home", id_conversazione=conv))
+    t2 = tn(await t_nav.naviga_azione(azione="indietro", id_conversazione=conv))
+    t3 = tn(await t_nav.naviga_azione(azione="indietro", id_conversazione=conv))
+    check(
+        "nuova scheda: indietro fino alla pagina di partenza",
+        "Titolo: Home" in t and "Titolo: Pagina 2" in t2 and "Titolo: Schede" in t3,
+        (t, t2, t3),
+    )
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Scheda lenta", id_conversazione=conv))
+    check("nuova scheda lenta ad aprirsi: attesa", "Arrivata tardi" in t, t)
+    await t_nav.naviga_azione(azione="indietro", id_conversazione=conv)
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Finestra", id_conversazione=conv))
+    check("finestra aperta dalla pagina", "Titolo: Pagina 2" in t, t)
+    await t_nav.naviga_azione(azione="indietro", id_conversazione=conv)
+    mocks.NAV_RICEVUTI.clear()
+    await t_nav.naviga_azione(azione="scrivi", testo="nome", valore="mario", id_conversazione=conv)
+    s_nav = t_nav._SESSIONI[t_nav._chiave(conv)]
+    await t_nav._esegui(
+        s_nav, lambda p: p.evaluate("document.forms[0].submit()")
+    )  # aggira il controllo prima del click
+    check(
+        "modulo che si apre in una nuova scheda: i dati non partono senza conferma",
+        s_nav.bloccata and not mocks.NAV_RICEVUTI and s_nav.page.url.endswith("/schede"),
+        (s_nav.bloccata, mocks.NAV_RICEVUTI, s_nav.page.url),
+    )
+    t = tn(await t_nav.naviga_azione(azione="clicca", testo="Spedisci", id_conversazione=conv))
+    m_conf = re.search(r"codice_conferma='([A-F0-9]+)'", t)
+    t = tn(await t_nav.naviga_azione(codice_conferma=m_conf.group(1) if m_conf else "x", id_conversazione=conv))
+    check("modulo in una nuova scheda: inviato dopo la conferma", "Accesso eseguito" in t, t)
+
     # cookie separati per conversazione e mai salvati su disco
     await t_nav.naviga_apri(url=N + "/cookie", id_conversazione=conv)
     t = tn(await t_nav.naviga_apri(url=N + "/chi", id_conversazione=conv))

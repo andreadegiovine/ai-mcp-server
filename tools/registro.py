@@ -1,11 +1,15 @@
 """Strumento: registro delle attività con effetti all'esterno (invii, comandi alla casa, azioni programmate)."""
 
 import asyncio
+import re
 from datetime import datetime
 
 from nucleo.configurazione import DATA_DIR
 from nucleo.server import tool
 from nucleo.utilita import fmt_dt, normalizza
+
+# le righe scritte prima che i codici venissero nascosti possono contenere il PIN dell'allarme
+_RE_CODICI = re.compile(r"""(["'](?:code|pin|password|passcode)["']\s*:\s*)("[^"]*"|'[^']*'|\d+)""", re.I)
 
 _REGISTRI = {"invii.log": "invio", "hass_audit.log": "casa"}
 
@@ -21,7 +25,7 @@ def _righe() -> list[tuple[datetime, str, str]]:
             for riga in righe:
                 data, _, testo = riga.partition(" ")
                 try:
-                    voci.append((datetime.fromisoformat(data), tipo, testo.strip()))
+                    voci.append((datetime.fromisoformat(data), tipo, _RE_CODICI.sub(r'\1"•••"', testo.strip())))
                 except ValueError:
                     continue
     return voci

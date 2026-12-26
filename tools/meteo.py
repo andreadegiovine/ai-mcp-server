@@ -71,7 +71,15 @@ def _geocodifica(localita: str) -> dict:
             if any(tok in campi for tok in extra.split()):
                 return res
     italiani = [x for x in risultati if x.get("country_code") == "IT"]
-    return (italiani or risultati)[0]
+    if not italiani:
+        return risultati[0]
+    # "Barcellona" e "Parigi" sono anche località italiane, ma chi le nomina intende la grande città all'estero
+    abitanti = italiani[0].get("population") or 0
+    estera = max(risultati, key=lambda x: (x.get("country_code") != "IT", x.get("population") or 0))
+    if estera.get("country_code") != "IT" and abitanti < 50_000:
+        if (estera.get("population") or 0) > max(200_000, abitanti * 20):
+            return estera
+    return italiani[0]
 
 
 def _meteo(lat: float, lon: float, giorni: int) -> dict:

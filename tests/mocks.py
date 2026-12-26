@@ -58,6 +58,8 @@ STATES = {
             entity_picture="/api/camera_proxy/x?token=SEGRETISSIMO",
         ),
         _st("switch.caldaia", "on", friendly_name="Caldaia"),
+        _st("script.apri_cancello", "off", friendly_name="Apri cancello"),
+        _st("script.buonanotte", "off", friendly_name="Buonanotte"),
         _st(
             "sensor.energia_casa",
             "15230.4",
@@ -91,6 +93,8 @@ SERVICES = [
         "services": {"restart": {}, "stop": {}, "turn_on": {}, "turn_off": {}, "reload_all": {}},
     },
     {"domain": "camera", "services": {"snapshot": {}}},
+    {"domain": "scene", "services": {"turn_on": {}, "apply": {}, "create": {}}},
+    {"domain": "script", "services": {"turn_on": {}, "apri_cancello": {}, "buonanotte": {}}},
     {"domain": "weather", "services": {"get_forecasts": {"response": {"optional": False}}}},
     {
         "domain": "media_player",
@@ -125,6 +129,10 @@ def _media_tick():
     mp = STATES["media_player.cucina"]
     if mp["state"] == "playing" and MEDIA["fine"] and time.time() > MEDIA["fine"]:
         mp["state"] = "idle"
+
+
+async def radice_hass(req):
+    return JSONResponse({"message": "API running."}) if _auth(req) else Response(status_code=401)
 
 
 async def states(req):
@@ -319,6 +327,7 @@ async def hass_websocket(ws: WebSocket):
 
 hass_app = Starlette(
     routes=[
+        Route("/api/", radice_hass),
         Route("/api/states", states),
         Route("/api/states/{eid}", state),
         Route("/api/template", template, methods=["POST"]),
@@ -416,7 +425,24 @@ async def redirect_locale(req):
     return Response(status_code=302, headers={"location": "http://169.254.169.254/latest/meta-data"})
 
 
+_OMONIMI = {
+    "barcellona": [("Barcellona Pozzo di Gotto", "IT", 41000), ("Barcellona", "ES", 1620000)],
+    "parigi": [("Parigi", "IT", None), ("Parigi", "FR", 2138000)],
+    "alessandria": [("Alessandria", "IT", 93000), ("Alessandria", "EG", 5200000)],
+    "nicosia": [("Nicosia", "IT", 13000), ("Nicosia", "CY", 200452)],
+}
+
+
 async def geo(req):
+    if omonimi := _OMONIMI.get(req.query_params.get("name", "").lower()):
+        return JSONResponse(
+            {
+                "results": [
+                    {"name": n, "country_code": c, "country": c, "population": p, "latitude": 1.0, "longitude": 2.0}
+                    for n, c, p in omonimi
+                ]
+            }
+        )
     return JSONResponse(
         {
             "results": [
@@ -551,6 +577,11 @@ _NAV = {
 <label>Nome dell'utente <input name="utente"></label>
 <input type="password" name="pw" placeholder="password"><input type="hidden" name="csrf" value="xyz">
 <button type="submit">Accedi</button></form></body></html>""",
+    "/nav/schede": """<!doctype html><html><head><title>Schede</title></head><body><h1>Partenza</h1>
+<a href="/nav/pagina2" target="_blank">Nuova scheda</a> <a href="/nav/lenta" target="_blank">Scheda lenta</a>
+<button onclick="window.open('/nav/pagina2')">Finestra</button>
+<form method="post" action="/nav/accedi" target="_blank"><input name="nome" placeholder="nome">
+<button type="submit">Spedisci</button></form></body></html>""",
     "/nav/app": """<!doctype html><html><head><title>App</title></head><body>
 <input id="msg" placeholder="messaggio"><button id="manda">Manda</button><p id="esito">pronto</p>
 <script>
@@ -571,6 +602,11 @@ async def nav_pagina(req):
     if pagina is None:
         return HTMLResponse("<html><body>Non trovato</body></html>", status_code=404)
     return HTMLResponse(pagina)
+
+
+async def nav_lenta(req):
+    await asyncio.sleep(1.5)
+    return HTMLResponse("<html><head><title>Lenta</title></head><body>Arrivata tardi</body></html>")
 
 
 async def nav_cerca(req):
@@ -693,11 +729,23 @@ async def cdn(req):
     return FlussoFragile(corpo(), status_code=206 if m else 200, headers=testate, media_type=c.get("tipo", "audio/mp4"))
 
 
+async def goccia(req):
+    """Manda un byte ogni 0,2 secondi: ogni attesa è breve, il totale no."""
+
+    async def corpo():
+        for _ in range(50):
+            yield b"x"
+            await asyncio.sleep(0.2)
+
+    return StreamingResponse(corpo(), media_type="application/octet-stream")
+
+
 web_app = Starlette(
     routes=[
         Route("/cdn/{nome}", cdn),
         Route("/json/stations/search", stazioni_radio),
         Route("/nav/cerca", nav_cerca),
+        Route("/nav/lenta", nav_lenta),
         Route("/nav/cookie", nav_cookie),
         Route("/nav/chi", nav_chi),
         Route("/nav/accedi", nav_ricevi, methods=["POST"]),
@@ -709,6 +757,7 @@ web_app = Starlette(
         Route("/doc.pdf", pdf),
         Route("/file.bin", big),
         Route("/lento.bin", lento),
+        Route("/goccia.bin", goccia),
         Route("/redirect-locale", redirect_locale),
         Route("/geo", geo),
         Route("/forecast", forecast),
@@ -741,6 +790,7 @@ BRIDGE = {
     "sleep": None,
     "guasti": set(),  # URL audio che il bridge non riesce ad aprire
     "dnd": False,
+    "muto": "",  # motivo per cui annunci e notifiche non riescono
 }
 BRIDGE_TOKEN = "bridge-token"
 ECHO_NOME = "Echo Cucina"
@@ -805,7 +855,7 @@ def _bridge_mcp():
             return errore("unauthorized", 401)
         BRIDGE["calls"].append(("announce", b))
         BRIDGE["announces"].append(b)
-        return risposta({"played": not BRIDGE["dnd"]})
+        return risposta({"played": not BRIDGE["dnd"], **({"error": BRIDGE["muto"]} if BRIDGE["muto"] else {})})
 
     @m.custom_route("/api/notify", methods=["GET", "POST"])
     async def notify(req):
@@ -813,6 +863,8 @@ def _bridge_mcp():
         if b is None:
             return errore("unauthorized", 401)
         BRIDGE["calls"].append(("notify", b))
+        if BRIDGE["muto"]:
+            return errore("notifiche non disponibili", 500)
         if b.get("action", "add") == "add":
             BRIDGE["notifies"].append(b)
         return risposta({"notifications": BRIDGE["notifies"]})
@@ -827,6 +879,9 @@ def _bridge_mcp():
             return errore(f"Echo sconosciuto: {b['echo']}")
         azione = b.get("action", "start" if req.method == "POST" else "list")
         BRIDGE["timers"] = [t for t in BRIDGE["timers"] if t.get("_fine", 1e12) > time.time()]  # scaduti: spariscono
+        for t in BRIDGE["timers"]:
+            if t.get("_fine") and t["active"]:
+                t["seconds_left"] = max(0, round(t["_fine"] - time.time()))
         if azione == "list" and b.get("echo") == "all":
             return JSONResponse({"all": True, "results": [{"echo": ECHO_NOME, "timers": BRIDGE["timers"]}]})
         if azione == "start":
@@ -878,7 +933,7 @@ def _bridge_mcp():
 
     def stato_musica():
         mu = BRIDGE["music"]
-        if mu["state"] == "playing" and time.time() - mu["start"] > 5:  # ogni brano dura 5 s
+        if mu["state"] == "playing" and time.time() - mu["start"] > 5 and not mu.get("live"):  # ogni brano dura 5 s
             mu["state"], mu["reason"] = "idle", "finished"
         if mu["state"] == "playing" and mu["url"] in BRIDGE["guasti"]:
             mu["state"], mu["reason"] = "idle", "error"
@@ -889,7 +944,7 @@ def _bridge_mcp():
             "title": mu["title"],
             "url": mu["url"],
             "position": round(time.time() - mu["start"]) if mu["state"] != "idle" else 0,
-            "live": False,
+            "live": mu.get("live", False),
             "backend": "sendspin",
             "sleep": {"stops_at": "", "seconds_left": sl * 60, "fade_seconds": 30} if sl else None,
         }
@@ -910,6 +965,7 @@ def _bridge_mcp():
                 title=b.get("title", ""),
                 start=time.time(),
                 headers=b.get("headers") or {},
+                live=bool(b.get("live")),
             )
             if BRIDGE["legge"]:  # come ffmpeg: apre l'URL e lo legge fino in fondo
                 BRIDGE["lettura"] = asyncio.create_task(_leggi_audio(b["url"]))

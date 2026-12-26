@@ -113,6 +113,20 @@ class BrowserManager:
         self._lock = asyncio.Lock()
         self._sem: asyncio.Semaphore | None = None
         self._stato_file = DATA_DIR / "browser_state.json"
+        self._eseguibile: Path | None = None
+
+    async def stato(self) -> str:
+        """'ok' se il browser è aperto e risponde, o se non serve ancora ma è installato; altrimenti il problema."""
+        if self._browser is not None and self._browser.is_connected():
+            ctx = await self._browser.new_context()  # un processo bloccato risulta collegato ma non risponde
+            await ctx.close()
+            return "ok"
+        if CHROMIUM_PATH:
+            return "ok" if Path(CHROMIUM_PATH).is_file() else "non installato"
+        if self._eseguibile is None:
+            async with async_playwright() as pw:
+                self._eseguibile = Path(pw.chromium.executable_path)
+        return "ok" if self._eseguibile.is_file() else "non installato"
 
     async def _avvia(self) -> "BrowserContext":
         if async_playwright is None:
@@ -172,6 +186,7 @@ class BrowserManager:
             locale="it-IT",
             timezone_id=TZ_NAME,
             accept_downloads=False,
+            service_workers="block",  # le loro richieste non passerebbero dai filtri
             extra_http_headers={"Accept-Language": "it-IT,it;q=0.9,en;q=0.8"},
         )
 

@@ -31,6 +31,7 @@ from starlette.responses import FileResponse, PlainTextResponse, Response, Strea
 
 from nucleo.configurazione import DATA_DIR, MCP_PORT, env_bool, env_int, env_str, logger
 from nucleo.echo_bridge import ECHO_BRIDGE_URL
+from nucleo.esecutori import DISCO_MUSICA, in_thread
 from nucleo.server import mcp
 
 MUSICA_DOWNLOAD = env_bool("MUSICA_DOWNLOAD", True)
@@ -188,7 +189,7 @@ class Scaricamento:
                 raise NonScaricabile("la sorgente è cambiata durante il download")
             async for pezzo in r.aiter_raw():
                 pezzo = pezzo[: self.totale - self.scaricati]
-                await asyncio.to_thread(f.write, pezzo)
+                await in_thread(DISCO_MUSICA, f.write, pezzo)
                 self.scaricati += len(pezzo)
                 self._segnala()
         if self.scaricati == prima:
@@ -238,8 +239,8 @@ class Scaricamento:
                 f = open(self.percorso, "rb", buffering=0)
             while da <= a:
                 if f is not None and da < self.scaricati:
-                    pezzo = await asyncio.to_thread(
-                        os.pread, f.fileno(), min(PEZZO, self.scaricati - da, a - da + 1), da
+                    pezzo = await in_thread(
+                        DISCO_MUSICA, os.pread, f.fileno(), min(PEZZO, self.scaricati - da, a - da + 1), da
                     )
                     if not pezzo:
                         raise Interrotto("file locale incompleto")

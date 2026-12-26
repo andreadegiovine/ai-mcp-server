@@ -98,12 +98,12 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 | `musica_controlla` | Cosa sta suonando e coda (`stato`), aggiungi in coda, pausa, riprendi, stop, successivo, precedente, volume, brani simili, spegnimento programmato |
 | `radio` | Radio in diretta sull'Echo: cerca la stazione su radio-browser.info e la fa partire |
 | `annuncia` | Fa dire una frase a un Echo, a quello di una stanza o a tutti |
-| `calendario_eventi` / `calendario_salva_evento` / `calendario_elimina_evento` | Google Calendar completo: eventi ed elenco dei calendari, creazione e modifica, eliminazione **con conferma** |
+| `calendario_eventi` / `calendario_salva_evento` / `calendario_elimina_evento` | Google Calendar completo: eventi ed elenco dei calendari, creazione e modifica (anche eventi ricorrenti), eliminazione **con conferma** |
 
 ### GitHub
 | Tool | Cosa fa |
 |---|---|
-| `github_clona` | Clona nel workspace un repository autorizzato |
+| `github_clona` | Clona nel workspace un repository autorizzato; se è già clonato lo aggiorna |
 | `github_commit` | Senza messaggio: ramo, file modificati, ultimi commit e commit da inviare. Con messaggio: crea un commit locale (tutte le modifiche o solo i file indicati) |
 | `github_push` | Invia i commit a GitHub, **sempre con conferma** |
 | `github_crea_pull_request` | Apre una pull request, **sempre con conferma** |
@@ -126,7 +126,8 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 - **Gestione degli errori:** ogni tool restituisce un messaggio leggibile dal modello, ad esempio "⚠️ Entità inesistente, usa hass_cerca_entita", invece di un traceback.
 - **Ciclo di vita:** all'avvio vengono ripristinati i timer e parte il monitor della musica. Allo spegnimento si chiudono browser e processi in background.
 - **Endpoint `/echo/events`:** riceve gli [eventi dal bridge](#eventi-dal-bridge) Echo; non usa `MCP_API_KEY`, che il bridge non può mandare.
-- **Endpoint `/health`:** risponde senza autenticazione con lo stato, la versione (commit) e il numero di tool.
+- **Endpoint `/health`:** risponde senza autenticazione con la versione (commit), il numero di tool, la versione di yt-dlp e, in `servizi`, se funzionano bridge Echo, Home Assistant e browser. `stato` vale `ok` oppure `degradato` se uno di questi non risponde o rifiuta il token (la risposta HTTP è sempre 200). L'esito viene riusato per 30 secondi e non contiene indirizzi né segreti.
+- **Copia dei dati:** una volta al giorno memoria, rubrica, timer e azioni programmate vengono copiate in `data/backup/dati_AAAA-MM-GG.zip` (vedi [Ripristinare i dati](#ripristinare-i-dati-da-una-copia)).
 - **Manutenzione automatica:** un minuto dopo l'avvio, e poi ogni 24 ore, il server cancella i file vecchi (log dei processi, screenshot, cache dell'agente) e scrive nel log quanto spazio occupa ogni cartella dei dati. I registri `invii.log` e `hass_audit.log` vengono ruotati oltre 5 MB. Lo spazio occupato si vede anche con `--check`.
 
 ### Cartella dati (`DATA_DIR`, default `./data`)
@@ -136,10 +137,28 @@ data/
 │   └── <id-chat>/        # una sottocartella per conversazione (vedi Cartelle per conversazione)
 ├── memoria.json          # memoria permanente
 ├── timers.json           # timer e sveglie (ripristinati al riavvio)
+├── musica.json           # coda musicale e punto del brano in corso (ripresi dopo un riavvio)
+├── backup/               # copie giornaliere di memoria, rubrica, timer e azioni programmate
 ├── hass_audit.log        # registro di tutti i comandi inviati a Home Assistant
 ├── browser_state.json    # cookie della sessione browser
 ├── google_token.json     # token OAuth di Google (se usi questo metodo)
 └── jobs/                 # output dei processi in background
+```
+
+### Ripristinare i dati da una copia
+
+Le copie stanno in `DATA_DIR/backup` (o in `BACKUP_DIR`: meglio un disco diverso, per esempio sotto `/mnt`). Ogni file zip contiene `memoria.json`, `rubrica.json`, `timers.json` e `azioni_programmate.json`; non contiene token. Per ripristinarne uno, a servizio fermo e indicando la propria `DATA_DIR`:
+
+```bash
+systemctl stop mcp-server
+```
+
+```bash
+cd /opt/mcp-server/data && python3 -m zipfile -e backup/dati_2026-12-26.zip . && chown mcp:mcp *.json
+```
+
+```bash
+systemctl start mcp-server
 ```
 
 ---
@@ -212,6 +231,14 @@ journalctl -u mcp-server -f
 ---
 
 ## Aggiornamento
+
+**Comando breve**, quando un aggiornamento cambia solo il codice. Aggiorna anche yt-dlp:
+
+```bash
+cd /opt/mcp-server && git pull && venv/bin/pip install -q -U yt-dlp && systemctl restart mcp-server
+```
+
+Se cambiano le dipendenze, `.env.example` o il file del servizio serve invece il comando completo in fondo a questa sezione. Se yt-dlp ha più di 45 giorni il server lo segnala nel log all'avvio e con `--check`.
 
 Comandi da eseguire come root nel container. La cartella `data/` e il file delle [variabili fisse](#variabili-fisse) sono fuori da git, quindi l'aggiornamento non tocca configurazione personale, memoria, timer e token.
 
@@ -391,6 +418,8 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | Variabile | Default | Descrizione |
 |---|---|---|
 | `REGISTRI_MAX_MB` / `REGISTRI_COPIE` | `5` / `3` | Rotazione di `invii.log` e `hass_audit.log`: dimensione massima e copie tenute |
+| `BACKUP_COPIE` / `BACKUP_DIR` | `14` / `DATA_DIR/backup` | Copie giornaliere dei dati personali: quante tenerne (`0` = nessuna) e dove. Fuori da `/mnt` la cartella va aggiunta a `ReadWritePaths` |
+| `CONFERMA_MIN_SECONDI` | `4` | Tempo minimo tra la domanda di conferma e l'uso del codice: impedisce al modello di confermare da solo senza aspettare la risposta (`0` = nessun limite) |
 | `PULIZIA_GIORNI_PROCESSI` | `7` | Dopo quanti giorni cancellare i log dei processi in background |
 | `PULIZIA_GIORNI_SCREENSHOT` | `30` | Dopo quanti giorni cancellare gli screenshot (come la validità dei link) |
 | `PULIZIA_GIORNI_CACHE` | `30` | Dopo quanti giorni cancellare i file della cache nella home dell'agente |
@@ -557,7 +586,7 @@ Le istruzioni generali per il modello (usare le fonti, mostrare le immagini con 
 
    Nel log, a ogni brano, la riga `[musica] tempi:` dice quanto hanno richiesto ricerca, indirizzo audio e avvio sul bridge.
 6. **Risposte brevi:** il risultato di `musica_riproduci`, `musica_controlla` e `radio` termina con `Risposta per l'utente (dilla così, senza aggiungere altro): …`, per esempio «Ecco Bohemian Rhapsody di Queen.», «Passo al prossimo brano: …», «Musica in pausa.», «Volume a 3.». Il modello ripete quella frase invece di improvvisarne una lunga; i dettagli (Echo, alternative, coda) restano sopra, per le domande successive. Nei titoli detti a voce spariscono etichette come «(Official Video)».
-7. **Volume come sull'Echo (0-10):** in `musica_controlla` un `valore` da 0 a 10 è un livello dell'Echo e vale dieci volte tanto ("alza il volume di 2" = +20%, "volume a 5" = 50%); da 11 in su è già una percentuale. Il volume viene detto all'utente da 0 a 10 (20% = 2, 25% = 3), con la percentuale tra parentesi nei dettagli. Al bridge arriva sempre da 0 a 100. Il volume è dell'Echo, quindi si legge e si cambia **anche senza musica**: durante la riproduzione vale l'Echo che suona, altrimenti `ECHO_BRIDGE_ECHO` o, se vuoto, l'Echo che ha ricevuto la richiesta. Per sapere qual è serve un bridge con `/api/volume`: con uno precedente e più Echo, senza musica si può solo impostare un livello preciso.
+7. **Volume come sull'Echo (0-10):** in `musica_controlla` un `valore` da 0 a 10 è un livello dell'Echo e vale dieci volte tanto ("alza il volume di 2" = +20%, "volume a 5" = 50%); da 11 in su è già una percentuale. Quando si alza o si abbassa, invece, un passo da 10 in su è una percentuale ("alza di 10" = +10%): così un equivoco non porta mai il volume al massimo. Il volume viene detto all'utente da 0 a 10 (20% = 2, 25% = 3), con la percentuale tra parentesi nei dettagli. Al bridge arriva sempre da 0 a 100. Il volume è dell'Echo, quindi si legge e si cambia **anche senza musica**: durante la riproduzione vale l'Echo che suona, altrimenti `ECHO_BRIDGE_ECHO` o, se vuoto, l'Echo che ha ricevuto la richiesta. Per sapere qual è serve un bridge con `/api/volume`: con uno precedente e più Echo, senza musica si può solo impostare un livello preciso.
 8. **Echo con schermo:** con ogni brano il server manda al bridge anche `artist`, `album`, `duration` (secondi) e `image` (copertina: di YouTube Music, altrimenti la miniatura del video); con la radio il logo della stazione. Un bridge che non li conosce li ignora. Per vedere la pagina musica sopra il kiosk, nella pagina impostazioni dell'Echo: *Screen › Music on the screen while it plays › In place of the home app too*.
 9. **Brani scaricati sul server:** un rallentamento di internet non ferma la musica (`nucleo/brani_locali.py`).
    - Il bridge riceve `http://<server>:8000/musica/<codice casuale>` e legge il brano **mentre si scarica**. Un salto oltre la parte già scaricata viene preso direttamente da YouTube.
@@ -568,6 +597,9 @@ Le istruzioni generali per il modello (usare le fonti, mostrare le immagini con 
    - **Rete:** il bridge deve raggiungere questo server sulla porta 8000. L'indirizzo è quello con cui il server raggiunge il bridge; se non va bene (es. Docker, NAT) indicalo in `MUSICA_URL_LOCALE`. Se dopo 8 secondi il bridge non ha letto nulla, il brano riparte dall'indirizzo di YouTube e per 6 ore si usano gli indirizzi originali: nel log compare `il bridge non legge i brani da questo server`.
    - **Accesso:** l'indirizzo funziona senza `MCP_API_KEY`, che il bridge non ha. Lo protegge il codice casuale, valido solo finché esiste il file.
    - Riavviando il server mentre suona, il brano in corso può interrompersi. Un brano già scaricato e in pausa si può riprendere anche dopo il riavvio.
+10. **Brani non riproducibili:** se YouTube non dà l'audio del primo risultato (età, paese, video rimosso) il server prova i due successivi; se nessuno va bene, la musica che suonava continua e il motivo viene detto in italiano.
+11. **Radio e musica avviata da altri:** pausa, riprendi, stop e spegnimento programmato valgono per ciò che suona davvero sull'Echo, anche per la radio. Una radio il cui flusso si interrompe riparte da sola, con pochi tentativi sempre più distanti.
+12. **Riavvio del server:** la coda viene ritrovata e, se il riavvio è durato meno di 10 minuti, il brano interrotto riparte da dov'era. Dopo un'interruzione più lunga la coda resta, ma la musica riparte solo se lo chiedi.
 
 > YouTube cambia spesso: tieni aggiornato `yt-dlp` (`pip install -U yt-dlp`) e installa **deno**.
 
@@ -650,7 +682,9 @@ Per aggiungere l'avanzamento a un tool: nel decoratore `@tool` indica `avanzamen
 
 Se il client supporta i moduli interattivi (vedi [Domande all'utente](#domande-allutente)), la conferma appare come modulo con una casella da spuntare. Ogni invio riuscito viene registrato in `data/invii.log`.
 
-> **Limite della conferma in chat.** Senza moduli interattivi, la conferma passa dal modello: lo strumento garantisce che ci sia un passaggio di anteprima e che il contenuto confermato non cambi, ma è il modello a dover aspettare davvero il tuo "sì". Con modelli locali piccoli conviene ricordarlo nel prompt di sistema ("non inviare mai email o messaggi senza la mia conferma esplicita").
+> **Limite della conferma in chat.** Senza moduli interattivi, la conferma passa dal modello: lo strumento garantisce che ci sia un passaggio di anteprima e che il contenuto confermato non cambi, ma è il modello a dover aspettare davvero il tuo "sì". Con modelli locali piccoli conviene ricordarlo nel prompt di sistema ("non inviare mai email o messaggi senza la mia conferma esplicita"). Un codice usato meno di `CONFERMA_MIN_SECONDI` (4) dopo la domanda viene rifiutato: in quel tempo non puoi averla letta.
+>
+> La domanda riporta i nomi degli allegati. Se un invio già confermato non parte (server irraggiungibile, credenziali errate) si può ripetere senza una nuova conferma; se WhatsApp si interrompe a metà, viene detto cosa è arrivato e si invia solo il resto.
 
 ### Esempi
 - *"Prepara una email per l'amministratore di condominio sulla perdita d'acqua"*, poi *"mandamela per email"*: il modello usa `invia_email(destinatario="io", ...)`.
@@ -806,7 +840,7 @@ L'agente può clonare un repository, modificarlo, fare commit e push, e aprire p
    Serve anche `git` sul server (già incluso nei pacchetti di installazione).
 
 ### Flusso
-1. `github_clona(repo="tuoutente/progetto")`: il repository finisce nel workspace (o nella cartella della conversazione).
+1. `github_clona(repo="tuoutente/progetto")`: il repository finisce nel workspace (o nella cartella della conversazione). Ripetendolo su un repository già clonato si scaricano le novità di GitHub: si uniscono solo se non toccano modifiche o commit locali, altrimenti lo strumento spiega cosa fare.
 2. L'agente modifica i file con `file_scrivi`, `file_modifica` o il terminale.
 3. `github_commit(cartella="progetto", messaggio="...")`: commit locale, nella sandbox.
 4. `github_push(cartella="progetto")`: chiede "Faccio il push di 2 commit sul ramo main del repository tuoutente/progetto?". Solo dopo il tuo sì invia i commit, sul ramo corrente o su un ramo nuovo.
@@ -826,9 +860,10 @@ L'agente può clonare un repository, modificarlo, fare commit e push, e aprire p
 - **Formati:** `timer_imposta(durata="10m")`, `"1h30m"`, `"1 ora e 15 minuti"`, `"mezz'ora"`, `"00:05:00"`; un numero senza unità vale minuti.
 - **Sveglie:** `timer_imposta(orario="07:30")` (se l'ora è già passata, il giorno dopo), `"domani 9:00"`, `"venerdì 20:30"`, `"2026-12-24 18:00"`.
 - **Più timer insieme:** fino a 50, distinti da un'etichetta ("pasta", "forno"), e si annullano per id, per etichetta o tutti insieme.
+- **"Annulla tutti i timer" non tocca le sveglie:** per quelle si dice "annulla le sveglie". Se il bridge non risponde, lo strumento dice che il timer o la sveglia suonerà ancora.
 - **Persistenza:** sono salvati in `data/timers.json`. Al riavvio vengono ripristinati; quelli scaduti da meno di 5 minuti scattano subito.
 - **Sull'Echo:** ogni timer e sveglia viene registrato sull'Echo, che mostra il conto alla rovescia sull'anello e suona con la sua suoneria finché non dici "Alexa, stop". Se l'Echo non era raggiungibile alla creazione, alla scadenza il timer viene annunciato a voce. `timer_gestisci` mostra anche quelli scaduti nelle ultime 6 ore.
-- **Sincronizzati con l'Echo:** `timer_gestisci` legge anche timer e sveglie di tutti gli Echo dal bridge: mostra quelli creati a voce direttamente con Alexa, toglie dall'elenco quelli già annullati sull'Echo ("Alexa, annulla il timer") e li annulla anche sull'Echo quando li annulli qui.
+- **Sincronizzati con l'Echo:** `timer_gestisci` legge anche timer e sveglie di tutti gli Echo dal bridge: mostra quelli creati a voce direttamente con Alexa, toglie dall'elenco quelli già annullati sull'Echo ("Alexa, annulla il timer") e li annulla anche sull'Echo quando li annulli qui. Valgono anche le modifiche fatte a voce: un timer allungato o in pausa sull'Echo lo è anche qui.
 - **Sveglie ricorrenti:** `giorni="feriali"`, `"weekend"`, `"tutti"` o `"lun,mer,ven"`; vivono solo sull'Echo.
 - **Senza bridge** (`ECHO_BRIDGE_URL` vuoto) gli strumenti dei timer non vengono registrati, perché non avrebbero modo di avvisare.
 
@@ -1072,7 +1107,7 @@ AGGIORNA_ISTANTANEA=1 /opt/mcp-server/venv/bin/python tests/run_tests.py autenti
 
 A ogni push GitHub Actions esegue lint (`ruff`), formattazione e tutta la suite su Python 3.11 e 3.12 ([`.github/workflows/test.yml`](.github/workflows/test.yml)); lo stato è nel badge in cima a questo README.
 
-Copre 509 controlli: autenticazione, eventi dal bridge Echo, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo (preparato in anticipo), cache delle ricerche e degli indirizzi audio, frasi brevi per l'utente, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, file della conversazione aperti nel browser (mock con CSS e script, confinamento alla cartella), avanzamento dal vivo dei tool lunghi (con un client che passa `progress_callback`: messaggi, valori crescenti, frequenza, attese, errori di invio, anche senza sessione) e strumenti invariati rispetto all'istantanea `tests/dati/strumenti.json`, Google Calendar (con un servizio simulato) e il parsing di date e durate.
+Copre 638 controlli: autenticazione, eventi dal bridge Echo, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo (preparato in anticipo), cache delle ricerche e degli indirizzi audio, frasi brevi per l'utente, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, file della conversazione aperti nel browser (mock con CSS e script, confinamento alla cartella), avanzamento dal vivo dei tool lunghi (con un client che passa `progress_callback`: messaggi, valori crescenti, frequenza, attese, errori di invio, anche senza sessione) e strumenti invariati rispetto all'istantanea `tests/dati/strumenti.json`, Google Calendar (con un servizio simulato) e il parsing di date e durate.
 
 Richiede Chromium per Playwright. Se sono installati LibreOffice e tesseract, vengono provati anche i vecchi formati Office, gli OpenDocument e l'OCR; altrimenti quei test vengono saltati. Se Playwright non trova il browser, imposta `CHROMIUM_PATH`.
 

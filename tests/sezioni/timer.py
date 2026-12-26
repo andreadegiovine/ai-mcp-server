@@ -27,5 +27,15 @@ async def esegui(k):
     check("timer scaduto", "attivi: 2" in t and "«pasta» scaduto" in t, t)
     t = testo(await call("timer_gestisci", azione="annulla", id_o_etichetta="arrosto"))
     check("timer annulla per etichetta", "arrosto" in t, t)
+    await call("timer_imposta", durata="25m", etichetta="torta")
     t = testo(await call("timer_gestisci", azione="annulla", id_o_etichetta="tutti"))
-    check("timer annulla tutti", "Sveglia" in t, t)
+    resta = testo(await call("timer_gestisci"))
+    check(
+        "timer annulla tutti: i timer sì, la sveglia resta",
+        "torta" in t and "Sveglia" not in t and "Sveglia" in resta and "torta" not in resta.split("Scaduti")[0],
+        (t, resta),
+    )
+    t = testo(await call("timer_gestisci", azione="annulla", id_o_etichetta="tutti i timer"))
+    check("timer annulla tutti senza timer: lo dice, e la sveglia resta", "Nessun timer attivo" in t, t)
+    t = testo(await call("timer_gestisci", azione="annulla", id_o_etichetta="sveglie"))
+    check("timer annulla tutte le sveglie", "Annullati" in t and "Sveglia" in t, t)

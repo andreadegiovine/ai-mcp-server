@@ -27,9 +27,12 @@ def registra_invio(testo: str) -> None:
 
 _IN_ATTESA: dict[str, dict] = {}
 ATTESA_SECONDI = 900
+# tempo minimo tra la domanda di conferma e il sì: sotto, l'utente non può aver letto o ascoltato la domanda
+CONFERMA_MIN_SECONDI = env_int("CONFERMA_MIN_SECONDI", 4)
 
 
-def crea_attesa(tipo: str, dati: dict, conversazione: str | None = None) -> str:
+def crea_attesa(tipo: str, dati: dict, conversazione: str | None = None, *, confermata: bool = False) -> str:
+    """Codice per completare l'operazione dopo il sì. 'confermata': il sì c'è già stato (invio da ripetere)."""
     adesso = time.time()
     for k in [k for k, v in _IN_ATTESA.items() if v["scade"] < adesso]:
         _IN_ATTESA.pop(k, None)
@@ -38,6 +41,7 @@ def crea_attesa(tipo: str, dati: dict, conversazione: str | None = None) -> str:
         "tipo": tipo,
         "dati": dati,
         "scade": adesso + ATTESA_SECONDI,
+        "valida_da": 0.0 if confermata else time.monotonic() + CONFERMA_MIN_SECONDI,
         "conversazione": (conversazione or "").strip(),
     }
     return codice
@@ -56,8 +60,38 @@ def prendi_attesa(codice: str, tipo: str, conversazione: str | None = None) -> d
             "Il codice di conferma appartiene a un'altra conversazione: usalo con lo stesso id_conversazione "
             "della richiesta, oppure prepara di nuovo l'operazione."
         )
+    if time.monotonic() < voce["valida_da"]:
+        voce["valida_da"] = time.monotonic() + CONFERMA_MIN_SECONDI
+        raise UserError(
+            "Operazione NON eseguita: il codice è stato usato subito dopo la domanda, senza aspettare la risposta. "
+            "Fai la domanda di conferma all'utente, attendi il suo sì in un nuovo messaggio e solo allora "
+            "richiama con lo stesso codice."
+        )
     _IN_ATTESA.pop(chiave, None)
     return voce["dati"]
+
+
+class InvioNonPartito(UserError):
+    """L'invio non è avvenuto (di sicuro): si può ripetere senza rischiare un doppione."""
+
+
+def invio_da_ripetere(
+    errore: Exception, tipo: str, dati: dict, nome_tool: str, conversazione: str | None = None
+) -> UserError:
+    """Errore da mostrare quando un invio già confermato non è partito, con il codice per ripeterlo."""
+    codice = crea_attesa(tipo, dati, conversazione, confermata=True)
+    altri = f" e id_conversazione='{conversazione.strip()}'" if (conversazione or "").strip() else ""
+    return UserError(
+        f"{errore}\nL'utente ha già confermato: per riprovare lo stesso invio, senza chiedere di nuovo, richiama "
+        f"{nome_tool} con codice_conferma='{codice}'{altri} (vale {ATTESA_SECONDI // 60} minuti)."
+    )
+
+
+def nomi_allegati(allegati: list[str]) -> str:
+    """I nomi degli allegati, per la domanda di conferma ('foto.jpg, contratto.pdf e altri 2')."""
+    nomi = [Path(urlparse(a).path if a.startswith(("http://", "https://")) else a).name or "allegato" for a in allegati]
+    mostrati = ", ".join(n[:60] for n in nomi[:4])
+    return mostrati + (f" e altri {len(nomi) - 4}" if len(nomi) > 4 else "")
 
 
 async def conferma_interattiva(ctx: Context | None, messaggio: str) -> bool | None:

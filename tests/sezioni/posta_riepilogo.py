@@ -4,6 +4,7 @@ import imaplib
 import re
 
 from comune import (
+    DATA,
     check,
     sezione,
     testo,
@@ -88,6 +89,14 @@ async def esegui(k):
         check(
             "posta: email HTML convertita in testo", "estratto è pronto" in t and "<b>" not in t and "x()" not in t, t
         )
+        _EMAIL[b"11"] = (
+            b"From: x@y.it\r\nTo: io@test.it\r\nSubject: Vecchio programma\r\nDate: Fri, 18 Dec 2026 09:00:00 +0100\r\n"
+            b"Content-Type: text/plain; charset=x-sconosciuta\r\nContent-Transfer-Encoding: 8bit\r\n\r\nCitt\xe0\r\n",
+            True,
+        )
+        t = testo(await call("posta", azione="leggi", id="11"))
+        del _EMAIL[b"11"]
+        check("posta: codifica sconosciuta, il testo si legge lo stesso", "Città" in t, t)
         fetch = [c for c in COMANDI if c[0] == "FETCH"]
         check("posta: non segna come letto (BODY.PEEK)", fetch and all("PEEK" in c[1][1] for c in fetch), fetch)
         t = testo(await call("posta", cartella="Archivio"))
@@ -110,6 +119,10 @@ async def esegui(k):
         "[invio]" in t and "[casa]" in t and "NOTIFICA telefono" in t,
         t,
     )
+    with (DATA / "hass_audit.log").open("a") as f:
+        f.write('2026-01-02T10:00:00+01:00 alarm_control_panel.alarm_disarm {"code": "4821"}\n')
+    t = testo(await call("registro_attivita", filtro="alarm_disarm"))
+    check("registro: PIN delle vecchie righe nascosto", "4821" not in t and "•••" in t, t)
     t = testo(await call("registro_attivita", filtro="notifica telefono"))
     righe = [r for r in t.splitlines() if r.startswith("- ")]
     check("registro: filtro", righe and all(re.search("NOTIFICA", r) for r in righe), t)

@@ -4,12 +4,14 @@ import base64
 import contextlib
 import io
 import ipaddress
+import os
 import socket
 import time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import requests
+import urllib3
 from mcp.types import ImageContent
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -166,6 +168,19 @@ def _mb(byte: int) -> str:
     return f"{byte / 1024 / 1024:.1f}".replace(".", ",")
 
 
+def _pezzi(r: requests.Response):
+    """Il corpo della risposta appena arriva (iter_content aspetterebbe di riempire ogni pezzo)."""
+    try:
+        while pezzo := r.raw.read1(64 * 1024, decode_content=True):
+            yield pezzo
+    except (TimeoutError, urllib3.exceptions.HTTPError) as e:
+        raise requests.exceptions.ConnectionError(e) from e
+
+
+def _apri_senza_collegamenti(percorso: str, flag: int) -> int:
+    return os.open(percorso, flag | os.O_NOFOLLOW, 0o666)
+
+
 def http_get(
     url: str,
     *,
@@ -174,10 +189,12 @@ def http_get(
     headers: dict | None = None,
     verso_file: Path | None = None,
     avanzamento: str = "",
+    tempo_max: float = 120,
 ) -> tuple[bytes, dict, str]:
     """
-    GET con controllo SSRF su ogni redirect e limite di dimensione. Con 'avanzamento' (es. "Scarico il PDF")
-    segnala i byte ricevuti al client che segue l'avanzamento: «Scarico il PDF da example.com: 3,1 di 12 MB».
+    GET con controllo SSRF su ogni redirect, limite di dimensione e di tempo totale ('timeout' vale invece per ogni
+    singola attesa: un sito che manda un byte ogni tanto non lo supererebbe mai). Con 'avanzamento' (es. "Scarico
+    il PDF") segnala i byte ricevuti al client che lo segue: «Scarico il PDF da example.com: 3,1 di 12 MB».
     """
     for _ in range(6):
         url = controlla_url(url)
@@ -195,13 +212,17 @@ def http_get(
             if dichiarati and dichiarati > max_bytes:
                 raise UserError(f"File troppo grande ({dichiarati / 1e6:.1f} MB, limite {max_bytes / 1e6:.0f} MB)")
             letti = 0
+            scadenza = time.monotonic() + tempo_max
             buf = io.BytesIO()
-            fh = open(verso_file, "wb") if verso_file else None
+            # O_NOFOLLOW: se al posto del file c'è un collegamento non si scrive da un'altra parte
+            fh = open(verso_file, "wb", opener=_apri_senza_collegamenti) if verso_file else None
             segui = avanzamento and avanzamento_attivo()
             if segui:
                 avanza(f"{avanzamento} da {urlparse(url).hostname}", 0, dichiarati or None)
             try:
-                for chunk in r.iter_content(64 * 1024):
+                for chunk in _pezzi(r):
+                    if time.monotonic() > scadenza:
+                        raise UserError(f"Il sito è troppo lento: interrotto dopo {tempo_max:.0f} secondi.")
                     letti += len(chunk)
                     if letti > max_bytes:
                         raise UserError(f"File troppo grande (limite {max_bytes / 1e6:.0f} MB)")

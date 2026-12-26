@@ -21,7 +21,14 @@ from nucleo.eventi_echo import gestore, nome_echo
 from nucleo.sandbox import comando_da_eseguire, esegui_comando, limiti_processo, prepara_rete, quote_shell
 from nucleo.server import UserError, tool
 from nucleo.utilita import fmt_durata, normalizza, tronca
-from nucleo.workspace import IdConversazione, cartella_lavoro, env_sicuro, percorso_workspace, relativo
+from nucleo.workspace import (
+    IdConversazione,
+    cartella_lavoro,
+    env_sicuro,
+    percorso_workspace,
+    relativo,
+    sottocartella,
+)
 
 TERMINAL_MAX_OUTPUT = env_int("TERMINAL_MAX_OUTPUT", 12000)
 TERMINAL_MAX_TIMEOUT = env_int("TERMINAL_MAX_TIMEOUT", 900)
@@ -350,8 +357,7 @@ async def esegui_python(
     codice: str, timeout_secondi: int = 60, id_conversazione: IdConversazione = None, ctx: Context | None = None
 ) -> str:
     base = cartella_lavoro(id_conversazione)
-    tmpdir = base / ".tmp"
-    tmpdir.mkdir(exist_ok=True)
+    tmpdir = sottocartella(".tmp", base)
     script = tmpdir / f"snippet_{secrets.token_hex(4)}.py"
     await asyncio.to_thread(script.write_text, codice, encoding="utf-8")
     try:

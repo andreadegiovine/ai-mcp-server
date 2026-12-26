@@ -214,10 +214,15 @@ async def hass_telecamera(entity_id: str = "") -> list | str:
 async def notifica_telefono(messaggio: str, titolo: str = "") -> str:
     if not messaggio.strip():
         raise UserError("Il messaggio è vuoto.")
+    await invia_notifica(messaggio, titolo)
+    return "Notifica inviata al telefono."
+
+
+async def invia_notifica(messaggio: str, titolo: str = "") -> None:
+    """Notifica push sul telefono dell'utente (anche per gli avvisi del server)."""
     dominio, servizio = HASS_NOTIFY_SERVICE.split(".", 1)
     dati: dict[str, Any] = {"message": messaggio.strip()[:1000]}
     if titolo.strip():
         dati["title"] = titolo.strip()[:100]
     await asyncio.to_thread(client_hass().chiama_servizio, dominio, servizio, dati)
     registra_invio(f"NOTIFICA telefono {HASS_NOTIFY_SERVICE}: {messaggio.strip()[:200]}")
-    return "Notifica inviata al telefono."

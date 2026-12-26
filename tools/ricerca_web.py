@@ -4,6 +4,7 @@ import asyncio
 import base64
 import contextlib
 import re
+import time
 import xml.etree.ElementTree as ET
 from typing import Literal
 from urllib.parse import parse_qs, quote_plus, urlparse
@@ -107,6 +108,27 @@ def _filtra_risultati(risultati: list[dict], n: int) -> list[dict]:
     return puliti
 
 
+class GoogleBlocca(RuntimeError):
+    pass
+
+
+# Google, se mostra il captcha o non risponde, continuerebbe a farlo per un po': inutile perdere tempo a ogni ricerca
+PAUSA_CAPTCHA = 60 * 60
+PAUSA_ERRORI = 10 * 60
+_google = {"errori": 0, "riprova_dal": 0.0}
+
+
+def _esito_google(errore: Exception | None) -> None:
+    if errore is None:
+        _google.update(errori=0, riprova_dal=0.0)
+        return
+    _google["errori"] += 1
+    pausa = PAUSA_CAPTCHA if isinstance(errore, GoogleBlocca) else PAUSA_ERRORI if _google["errori"] >= 3 else 0
+    if pausa:
+        logger.info(f"Google non utilizzabile ({errore}): uso gli altri motori per {pausa // 60} minuti")
+        _google["riprova_dal"] = time.monotonic() + pausa
+
+
 async def _cerca_google(query: str) -> list[dict]:
     async with BROWSER.pagina() as page:
         url = f"https://www.google.it/search?q={quote_plus(query)}&hl=it&gl=it"
@@ -118,7 +140,7 @@ async def _cerca_google(query: str) -> list[dict]:
         else:
             await accetta_cookie(page)
         if "/sorry/" in page.url or await page.locator("#captcha-form, form#captcha").count():
-            raise RuntimeError("Google ha mostrato un captcha")
+            raise GoogleBlocca("Google ha mostrato un captcha")
         with contextlib.suppress(Exception):
             await page.wait_for_selector("#search, #rso", timeout=10000)
         return await page.evaluate(_JS_GOOGLE)
@@ -185,7 +207,7 @@ async def cerca_online(
     n = max(1, min(int(num_risultati or 10), 20))
     errori = []
     motori = []
-    if PLAYWRIGHT_DISPONIBILE:
+    if PLAYWRIGHT_DISPONIBILE and time.monotonic() >= _google["riprova_dal"]:
         motori.append(("Google", lambda: _cerca_google(query)))
     motori.append(("DuckDuckGo", lambda: asyncio.to_thread(_cerca_ddg, query, n)))
     if PLAYWRIGHT_DISPONIBILE:
@@ -194,6 +216,8 @@ async def cerca_online(
         avanza(f"Cerco con {nome}" if i == 0 else f"{motori[i - 1][0]} senza risultati, provo con {nome}")
         try:
             risultati = _filtra_risultati(await asyncio.wait_for(fn(), timeout=35), n)
+            if nome == "Google":
+                _esito_google(None if risultati else RuntimeError("nessun risultato"))
             if risultati:
                 righe = [
                     f"{i}. {r['titolo']}\n   {r['url']}\n   {r['snippet']}".rstrip() for i, r in enumerate(risultati, 1)
@@ -202,6 +226,8 @@ async def cerca_online(
             errori.append(f"{nome}: nessun risultato")
         except Exception as e:
             logger.warning(f"Ricerca {nome} fallita: {e}")
+            if nome == "Google":
+                _esito_google(e)
             errori.append(f"{nome}: {type(e).__name__}: {str(e)[:120]}")
     return f"Nessun risultato per '{query}'. Dettagli: " + "; ".join(errori)
 

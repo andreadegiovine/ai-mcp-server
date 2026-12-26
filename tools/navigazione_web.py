@@ -31,7 +31,7 @@ from nucleo.invii import chiedi_conferma, prendi_attesa, registra_invio
 from nucleo.rete import immagine_a_contenuto
 from nucleo.server import UserError, tool
 from nucleo.utilita import now
-from nucleo.workspace import IdConversazione, cartella_lavoro, relativo
+from nucleo.workspace import IdConversazione, cartella_lavoro, relativo, sottocartella
 
 try:
     from playwright.async_api import Page
@@ -94,6 +94,8 @@ class _Sessione:
     def __init__(self, contesto, page: "Page", base: Path):
         self.contesto = contesto
         self.page = page
+        self.precedenti: list[Page] = []  # pagine da cui si è aperta una nuova scheda (per tornare indietro)
+        self.scheda_in_arrivo = False
         self.base = base  # cartella della conversazione: i suoi file si aprono su ORIGINE_WORKSPACE
         self.lock = asyncio.Lock()
         self.ultima_attivita = time.monotonic()
@@ -121,6 +123,27 @@ class _Sessione:
                 return True
         return False
 
+    def nuova_scheda(self, page: "Page") -> None:
+        """Un link ha aperto una nuova scheda: si continua lì, come farebbe un utente."""
+        self.scheda_in_arrivo = False
+        if not self.lock.locked() or len(self.precedenti) >= 5:  # non chiesta (pubblicità) o a catena
+            asyncio.ensure_future(page.close())
+            return
+        self.precedenti.append(self.page)
+        self.page = page
+        page.on("close", lambda _: self._scheda_chiusa(page))
+
+    def _scheda_chiusa(self, page: "Page") -> None:
+        if self.page is page and self.precedenti:
+            self.page = self.precedenti.pop()
+
+    async def torna_alla_precedente(self) -> bool:
+        """Chiude la scheda corrente e torna a quella da cui è stata aperta; False se non ce n'è."""
+        if not self.precedenti:
+            return False
+        await self.page.close()  # l'evento 'close' rimette la pagina di prima
+        return True
+
     async def chiudi(self) -> None:
         with contextlib.suppress(Exception):
             await self.contesto.close()
@@ -144,6 +167,10 @@ async def _filtro_richieste(route, s: _Sessione) -> None:
     if req.resource_type in ("media", "font"):
         await route.abort()
         return
+    try:
+        req.frame  # noqa: B018
+    except Exception:  # la prima richiesta di una nuova scheda arriva prima che la pagina sia disponibile
+        s.scheda_in_arrivo = True
     if req.method.upper() not in _METODI_SENZA_DATI and not s.invio_consentito:
         try:
             corpo = req.post_data or ""
@@ -152,6 +179,7 @@ async def _filtro_richieste(route, s: _Sessione) -> None:
         if req.is_navigation_request() or s.contiene_scritti(corpo):
             logger.info(f"naviga: invio di dati a {req.url} fermato in attesa di conferma")
             s.bloccata = {"url": req.url, "metodo": req.method}
+            s.scheda_in_arrivo = False
             await route.abort("blockedbyclient")
             return
     await route.fallback()  # poi il filtro anti-SSRF del contesto
@@ -175,7 +203,9 @@ async def _crea_sessione(chiave: str) -> _Sessione:
     try:
         page = await contesto.new_page()
         s = _Sessione(contesto, page, Path(chiave))
-        await page.route("**/*", lambda route: _filtro_richieste(route, s))
+        # sul contesto e non sulla pagina: valgono anche per le schede aperte dai link
+        await contesto.route("**/*", lambda route: _filtro_richieste(route, s))
+        contesto.on("page", s.nuova_scheda)
     except Exception:
         with contextlib.suppress(Exception):
             await contesto.close()
@@ -256,14 +286,10 @@ async def _stato(page: "Page", screenshot: bool = False, base=None) -> list:
     risultato: list = [TextContent(type="text", text="\n".join(parti))]
     if screenshot:
         png = await page.screenshot()
-        cartella = base / "screenshot"
+        cartella = sottocartella("screenshot", base)
         nome = cartella / f"naviga_{now():%Y%m%d_%H%M%S}.png"
 
-        def salva() -> None:
-            cartella.mkdir(parents=True, exist_ok=True)
-            nome.write_bytes(png)
-
-        await asyncio.to_thread(salva)
+        await asyncio.to_thread(nome.write_bytes, png)
         risultato.insert(0, TextContent(type="text", text=f"Screenshot salvato in {relativo(nome, base)}."))
         risultato.append(immagine_a_contenuto(png, _LARGHEZZA))
     return risultato
@@ -289,7 +315,12 @@ async def _esegui(s: _Sessione, azione, *, screenshot: bool = False, base=None, 
                     raise UserError(f"Azione non riuscita: {type(e).__name__}: {e}") from e
             # la navigazione innescata dall'azione (es. Invio in un modulo) parte in modo asincrono:
             # una breve attesa evita di leggere il documento vecchio
-            await s.page.wait_for_timeout(250)
+            await asyncio.sleep(0.25)
+            for _ in range(50):
+                if not s.scheda_in_arrivo:
+                    break
+                await asyncio.sleep(0.2)
+            s.scheda_in_arrivo = False
             for tentativo in range(3):
                 await _aspetta_caricamento(s.page)
                 try:
@@ -306,7 +337,8 @@ async def _esegui(s: _Sessione, azione, *, screenshot: bool = False, base=None, 
             s.scritti.clear()  # inviati con il consenso dell'utente
         if s.bloccata is not None and s.page.url.startswith("chrome-error://"):
             with contextlib.suppress(Exception):  # la navigazione fermata lascia una pagina d'errore
-                await s.page.go_back(wait_until="domcontentloaded", timeout=10000)
+                if await s.page.go_back(wait_until="domcontentloaded", timeout=10000) is None:
+                    await s.torna_alla_precedente()
         return risultato
 
 
@@ -388,7 +420,9 @@ def _crea_azione(azione: str, selettore: str, testo: str, valore: str, s: _Sessi
     async def esegui(page: "Page") -> None:
         avanza(_FRASI_AZIONE.get(azione, "Agisco sulla pagina"))  # mai il testo scritto: può essere una password
         if azione == "indietro":
-            await page.go_back(wait_until="domcontentloaded", timeout=25000)
+            prima = page.url
+            if await page.go_back(wait_until="domcontentloaded", timeout=25000) is None and page.url == prima:
+                await s.torna_alla_precedente()  # inizio della cronologia di una nuova scheda
         elif azione == "avanti":
             await page.go_forward(wait_until="domcontentloaded", timeout=25000)
         elif azione == "aggiorna":

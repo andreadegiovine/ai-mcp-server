@@ -5,6 +5,7 @@ from comune import (
     DATA,
     SMTP_LOG,
     W,
+    asyncio,
     check,
     codice,
     mocks,
@@ -12,6 +13,7 @@ from comune import (
     testo,
 )
 
+import nucleo.invii as n_invii
 import tools.email_smtp as t_email
 import tools.whatsapp as t_wa
 
@@ -154,6 +156,7 @@ async def esegui(k):
         (DATA / "invii.log").read_text().count("\n") == 2,
         (DATA / "invii.log").read_text(),
     )
+    await _invii_falliti(call)
     t = testo(await call("rubrica", nome="condominio"))
     check("rubrica: cerca per nome", "admin@condominio.it" in t and "1 contatti" in t, t)
     t = testo(await call("rubrica", azione="elimina", nome="Amministratore Condominio", campo="email"))
@@ -161,3 +164,71 @@ async def esegui(k):
     t = testo(await call("rubrica", azione="elimina", nome="Amministratore Condominio"))
     t2 = testo(await call("rubrica", nome="condominio"))
     check("rubrica: elimina contatto", "eliminato" in t and "Nessun contatto" in t2, (t, t2))
+
+
+async def _invii_falliti(call):
+    """Nomi degli allegati nella domanda, tempo minimo per il sì, invii interrotti."""
+    a_me = dict(destinatario="io", testo="Ciao")
+    t = testo(await call("invia_email", **a_me, allegati=[W + "/img/pasta.png"]))
+    check("email: nome dell'allegato nella domanda", "In allegato: pasta.png." in t.split("Anteprima")[0], t)
+
+    n = len([x for x in SMTP_LOG if x[0] == "send"])
+    n_invii.CONFERMA_MIN_SECONDI = 1
+    cod = codice(testo(await call("invia_email", **a_me)))
+    t = testo(await call("invia_email", codice_conferma=cod))
+    check(
+        "conferma usata subito dopo la domanda: rifiutata",
+        "senza aspettare la risposta" in t and len([x for x in SMTP_LOG if x[0] == "send"]) == n,
+        t,
+    )
+    await asyncio.sleep(1.1)
+    t = testo(await call("invia_email", codice_conferma=cod))
+    check("conferma dopo il tempo per rispondere: accettata", "Email inviata" in t, t)
+
+    cod = codice(testo(await call("invia_email", **a_me)))
+    await asyncio.sleep(1.1)
+    t_email.SMTP_PASSWORD = "sbagliata"
+    t = testo(await call("invia_email", codice_conferma=cod))
+    t_email.SMTP_PASSWORD = "pw"
+    t = testo(await call("invia_email", codice_conferma=codice(t)))
+    check("email non partita: si riprova senza nuova conferma", "Email inviata" in t, t)
+    n_invii.CONFERMA_MIN_SECONDI = 0
+
+    originale = t_email.smtplib.SMTP.send_message
+
+    def interrotto(self, msg):
+        raise TimeoutError("timed out")
+
+    t_email.smtplib.SMTP.send_message = interrotto
+    t = testo(await call("invia_email", codice_conferma=codice(testo(await call("invia_email", **a_me)))))
+    t_email.smtplib.SMTP.send_message = originale
+    check("email forse partita: avvisa e non offre di ripetere", "potrebbe essere partita" in t and not codice(t), t)
+
+    prima, vero = len(mocks.WA), t_wa._openwa_invia
+
+    def seconda_immagine(azione, corpo):
+        if len(mocks.WA) - prima == 2 and not guasto["riparato"]:
+            raise n_invii.InvioNonPartito("Gateway WhatsApp (OpenWA) non raggiungibile.")
+        vero(azione, corpo)
+
+    guasto = {"riparato": False}
+    t_wa._openwa_invia = seconda_immagine
+    try:
+        t = testo(await call("invia_whatsapp", **a_me, immagini=[W + "/img/pasta.png", W + "/img/pasta.png?2"]))
+        t = testo(await call("invia_whatsapp", codice_conferma=codice(t)))
+        registro = (DATA / "invii.log").read_text()
+        check(
+            "whatsapp interrotto a metà: detto e registrato cosa è partito",
+            "il testo e 1 immagini su WhatsApp sono già arrivati" in t and "invio incompleto" in registro,
+            t,
+        )
+        guasto["riparato"] = True
+        t = testo(await call("invia_whatsapp", codice_conferma=codice(t)))
+    finally:
+        t_wa._openwa_invia = vero
+    inviati = [x[0].rsplit("/", 1)[1] for x in mocks.WA[prima:]]
+    check(
+        "whatsapp ripreso: parte solo la parte mancante",
+        inviati == ["send-text", "send-image", "send-image"] and "inviato" in t,
+        (inviati, t),
+    )

@@ -2,12 +2,14 @@
 
 import asyncio
 import contextlib
+import json
 import os
 import shutil
 import time
+import zipfile
 from pathlib import Path
 
-from nucleo.configurazione import BASE_DIR, DATA_DIR, WORKSPACE_DIR, env_int, logger
+from nucleo.configurazione import BASE_DIR, DATA_DIR, WORKSPACE_DIR, env_int, env_str, logger
 
 REGISTRI_MAX_MB = env_int("REGISTRI_MAX_MB", 5)
 REGISTRI_COPIE = env_int("REGISTRI_COPIE", 3)
@@ -17,6 +19,10 @@ PULIZIA_GIORNI_CACHE = env_int("PULIZIA_GIORNI_CACHE", 30)
 # Cartelle delle conversazioni senza modifiche da questi giorni: cancellate per intero (0 = mai)
 PULIZIA_GIORNI_CONVERSAZIONI = env_int("PULIZIA_GIORNI_CONVERSAZIONI", 90)
 PULIZIA_INTERVALLO_ORE = 24
+# Copia giornaliera dei dati personali: quante tenerne (0 = nessuna copia) e dove (vuoto = DATA_DIR/backup)
+BACKUP_COPIE = env_int("BACKUP_COPIE", 14)
+BACKUP_DIR = Path(env_str("BACKUP_DIR") or str(DATA_DIR / "backup")).expanduser()
+BACKUP_FILE = ("memoria.json", "rubrica.json", "timers.json", "azioni_programmate.json")
 
 
 def scrivi_registro(percorso: Path, riga: str) -> None:
@@ -97,6 +103,43 @@ def pulisci() -> str:
     return f"Pulizia: rimossi {totale_file} file vecchi{extra}, liberati {totale_byte / 1e6:.1f} MB"
 
 
+def copia_dati() -> str:
+    """Copia di oggi di memoria, rubrica, timer e azioni programmate in un file zip; ritorna il resoconto.
+
+    Un file illeggibile non entra nella copia e ferma la cancellazione di quelle vecchie, che possono averlo buono.
+    """
+    if BACKUP_COPIE <= 0:
+        return ""
+    contenuti, rovinati = {}, []
+    for nome in BACKUP_FILE:
+        try:
+            testo = (DATA_DIR / nome).read_bytes()
+            json.loads(testo)
+            contenuti[nome] = testo
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            rovinati.append(nome)
+    if rovinati:
+        logger.warning(f"Copia dei dati: {', '.join(rovinati)} non leggibile, escluso; le copie vecchie restano")
+    if not contenuti:
+        return ""
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    destinazione = BACKUP_DIR / f"dati_{time.strftime('%Y-%m-%d')}.zip"
+    provvisorio = destinazione.with_suffix(".tmp")
+    provvisorio.unlink(missing_ok=True)
+    # contiene recapiti e appunti personali: leggibile solo dall'utente del servizio
+    with os.fdopen(os.open(provvisorio, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
+        with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
+            for nome, testo in contenuti.items():
+                z.writestr(nome, testo)
+    os.replace(provvisorio, destinazione)
+    if not rovinati:
+        for vecchia in sorted(BACKUP_DIR.glob("dati_????-??-??.zip"))[:-BACKUP_COPIE]:
+            vecchia.unlink(missing_ok=True)
+    return f"Copia dei dati personali in {destinazione} ({len(contenuti)} file)"
+
+
 def _dimensione(percorso: Path) -> int:
     totale = 0
     for radice, _, files in os.walk(percorso):
@@ -129,6 +172,11 @@ async def ciclo_pulizia(extra=None) -> None:
     """Pulizia all'avvio (dopo un minuto) e poi ogni PULIZIA_INTERVALLO_ORE ore. 'extra': funzione aggiuntiva."""
     await asyncio.sleep(60)
     while True:
+        try:
+            if copia := await asyncio.to_thread(copia_dati):
+                logger.info(copia)
+        except Exception as e:
+            logger.warning(f"Copia dei dati non riuscita: {e}")
         try:
             resoconto = await asyncio.to_thread(pulisci)
             if extra is not None:

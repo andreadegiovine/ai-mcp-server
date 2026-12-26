@@ -1,11 +1,10 @@
 """Strumenti: timer e sveglie multipli e persistenti, che suonano sull'Echo (bridge vocale)."""
 
 import asyncio
-import contextlib
 import secrets
 import time
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Literal
 
 from nucleo import echo_bridge
@@ -37,6 +36,15 @@ GIORNI_RIPETIZIONE = {
 }
 
 
+def _voce_valida(t) -> bool:
+    return (
+        isinstance(t, dict)
+        and isinstance(t.get("fine"), int | float)
+        and isinstance(t.get("durata", 0), int | float)
+        and all(isinstance(t.get(c), str) for c in ("id", "tipo", "etichetta"))
+    )
+
+
 class GestoreTimer:
     def __init__(self) -> None:
         self.store = JsonStore(DATA_DIR / "timers.json", {"attivi": [], "scaduti": []})
@@ -49,9 +57,14 @@ class GestoreTimer:
 
     def avvia(self) -> None:
         dati = self.store.load()
-        self.scaduti.extend(dati.get("scaduti", []))
+        if not isinstance(dati, dict):
+            dati = {}
+        self.scaduti.extend(t for t in dati.get("scaduti") or [] if _voce_valida(t))
         adesso = time.time()
-        for t in dati.get("attivi", []):
+        for t in dati.get("attivi") or []:
+            if not _voce_valida(t):  # file modificato a mano o scritto a metà: gli altri timer restano validi
+                logger.warning(f"[timer] voce non valida ignorata: {str(t)[:120]}")
+                continue
             if t["fine"] > adesso - 300:  # recupera anche quelli scaduti da poco (server spento)
                 self.timer[t["id"]] = t
                 self._programma(t)
@@ -78,6 +91,10 @@ class GestoreTimer:
                     return
                 rimanente = t["fine"] - time.time()
                 if rimanente <= 0:
+                    if await self._ancora_sull_echo(t):
+                        continue
+                    if self.timer.get(tid) is not t:  # annullato durante il controllo
+                        return
                     break
                 await asyncio.sleep(min(rimanente, 30))
             await self._scatta(tid)
@@ -85,6 +102,33 @@ class GestoreTimer:
             pass
         except Exception as e:
             logger.error(f"Errore timer {tid}: {e}")
+
+    async def _ancora_sull_echo(self, t: dict) -> bool:
+        """True se il timer sull'Echo non è finito: allungato o messo in pausa a voce. Aggiorna la scadenza."""
+        if t["tipo"] != "timer" or not t.get("echo_id"):
+            return False
+        try:
+            r = await echo_bridge.richiesta("/api/timers", {"action": "list", "echo": t["echo"]}, metodo="GET")
+        except echo_bridge.BridgeError:
+            return False
+        for x in r.get("timers") or []:
+            if str(x.get("id")) == str(t["echo_id"]) and int(x.get("seconds_left") or 0) > 2:
+                self._allinea(t, x)
+                self._salva()
+                return True
+        return False
+
+    @staticmethod
+    def _allinea(t: dict, voce_echo: dict) -> bool:
+        """Porta sul timer la scadenza e la pausa che ha sull'Echo; True se è cambiato qualcosa."""
+        mancano, in_pausa = voce_echo.get("seconds_left"), voce_echo.get("active") is False
+        if not isinstance(mancano, int | float):
+            return False
+        # in pausa la scadenza si sposta di continuo: a ogni controllo riparte da adesso
+        cambiato = in_pausa or bool(t.get("in_pausa")) or abs(t["fine"] - time.time() - mancano) > 3
+        if cambiato:
+            t["fine"], t["in_pausa"] = time.time() + mancano, in_pausa
+        return cambiato
 
     async def _scatta(self, tid: str) -> None:
         t = self.timer.pop(tid, None)
@@ -124,23 +168,24 @@ class GestoreTimer:
         self._programma(t)
         return t
 
-    def annulla(self, chiave: str) -> list[dict]:
-        chiave = chiave.strip()
-        if chiave.lower() in ("tutti", "all", "*"):
-            eliminati = list(self.timer.values())
-        else:
-            eliminati = [
-                t
-                for t in self.timer.values()
-                if t["id"] == chiave or (t["etichetta"] and normalizza(t["etichetta"]) == normalizza(chiave))
-            ]
+    def trova(self, chiave: str, tipi: set[str]) -> list[dict]:
+        """Timer e sveglie da annullare: tutti quelli dei tipi indicati, oppure per id o etichetta."""
+        if tipi:
+            return [t for t in self.timer.values() if t["tipo"] in tipi]
+        return [
+            t
+            for t in self.timer.values()
+            if t["id"] == chiave or (t["etichetta"] and normalizza(t["etichetta"]) == normalizza(chiave))
+        ]
+
+    def togli(self, eliminati: list[dict]) -> None:
         for t in eliminati:
             self.timer.pop(t["id"], None)
             task = self._task.pop(t["id"], None)
             if task:
                 task.cancel()
-        self._salva()
-        return eliminati
+        if eliminati:
+            self._salva()
 
     async def registra_echo(self, t: dict, echo: str = "") -> str:
         """Registra il timer/sveglia anche sull'Echo; ritorna una nota per la risposta ('' se tutto ok)."""
@@ -173,13 +218,17 @@ class GestoreTimer:
 
     def riconcilia(self, stato: dict[str, dict]) -> list[dict]:
         """Toglie i timer e le sveglie che sull'Echo non esistono più (es. annullati a voce): l'Echo fa fede."""
-        tolti = []
+        tolti, cambiati = [], False
         for t in list(self.timer.values()):
             echo = t.get("echo")
-            if not t.get("echo_id") or echo not in stato or t["fine"] < time.time() + 5:
+            if not t.get("echo_id") or echo not in stato:
                 continue
             campo = "alarms" if t["tipo"] == "sveglia" else "timers"
-            if str(t["echo_id"]) not in {str(x.get("id")) for x in stato[echo].get(campo, [])}:
+            sull_echo = {str(x.get("id")): x for x in stato[echo].get(campo, [])}
+            if t["tipo"] == "timer" and str(t["echo_id"]) in sull_echo:
+                cambiati = self._allinea(t, sull_echo[str(t["echo_id"])]) or cambiati
+            # negli ultimi secondi può mancare solo perché sta scadendo
+            if str(t["echo_id"]) not in sull_echo and t["fine"] >= time.time() + 5:
                 self.timer.pop(t["id"], None)
                 task = self._task.pop(t["id"], None)
                 if task:
@@ -187,18 +236,15 @@ class GestoreTimer:
                 tolti.append(t)
         if tolti:
             logger.info(f"[timer] {len(tolti)} timer/sveglie non più presenti sull'Echo: tolti anche qui")
+        if tolti or cambiati:
             self._salva()
         return tolti
 
-    async def annulla_echo(self, eliminati: list[dict]) -> None:
-        for t in eliminati:
-            if not t.get("echo_id") or not echo_bridge.attivo():
-                continue
-            percorso = "/api/alarms" if t["tipo"] == "sveglia" else "/api/timers"
-            with contextlib.suppress(echo_bridge.BridgeError):
-                await echo_bridge.richiesta(
-                    percorso, {"action": "cancel", "name": t["echo_id"], "echo": t.get("echo", "")}
-                )
+    async def annulla_echo(self, t: dict) -> str:
+        """Annulla il timer o la sveglia sull'Echo; ritorna il motivo se non ci riesce ('' = annullato)."""
+        if not t.get("echo_id") or not echo_bridge.attivo():
+            return ""
+        return await _annulla_sul_bridge(t["tipo"], t["echo_id"], t.get("echo", ""))
 
 
 TIMER = GestoreTimer()
@@ -234,6 +280,8 @@ def _descr_timer(t: dict) -> str:
     if t["tipo"] == "sveglia":
         giorno = f"{GIORNI[fine.weekday()]} {fine:%d/%m}"
         return f"[{t['id']}] Sveglia {nome}alle {fine:%H:%M} di {giorno} (tra {fmt_durata(rim)})"
+    if t.get("in_pausa"):
+        return f"[{t['id']}] Timer {nome}di {fmt_durata(t['durata'])}: in pausa, mancano {fmt_durata(rim)}"
     return (
         f"[{t['id']}] Timer {nome}di {fmt_durata(t['durata'])}: mancano {fmt_durata(rim)} (scade alle {fine:%H:%M:%S})"
     )
@@ -285,14 +333,11 @@ async def timer_imposta(
             f"sull'Echo {r.get('echo', '')}. Prossima: {a.get('next', '?')}."
         )
     if orario.strip():
-        dt, ha_ora = parse_data_ora(orario)
+        dt, ha_ora = parse_data_ora(orario, futuro=True)  # solo l'ora: la prossima occorrenza
         if not ha_ora:
             raise UserError("Per la sveglia indica anche l'ora (es. 'domani 7:30').")
         if dt <= now():
-            if _parse_ora(orario) is not None:  # solo ora: la prossima occorrenza
-                dt += timedelta(days=1)
-            else:
-                raise UserError(f"L'orario {fmt_dt(dt)} è già passato.")
+            raise UserError(f"L'orario {fmt_dt(dt)} è già passato.")
         sec = int((dt - now()).total_seconds())
         t = TIMER.crea(sec, etichetta, "sveglia", fine=dt.timestamp())
     elif durata.strip():
@@ -363,29 +408,69 @@ async def _lista_timer() -> str:
     return "\n".join(righe)
 
 
+async def _annulla_sul_bridge(tipo: str, id_echo: str, echo: str) -> str:
+    """Annulla sull'Echo; '' se riuscito o se là non c'è più, altrimenti il motivo."""
+    percorso = "/api/alarms" if tipo == "sveglia" else "/api/timers"
+    try:
+        await echo_bridge.richiesta(percorso, {"action": "cancel", "name": id_echo, "echo": echo})
+    except echo_bridge.BridgeError as e:
+        if e.codice in (400, 404):  # il bridge risponde che non esiste: già annullato o già suonato
+            return ""
+        logger.warning(f"[timer] annullamento sull'Echo non riuscito: {e}")
+        return str(e)
+    return ""
+
+
+_TUTTI_I_TIMER = {"tutti", "all", "*", "timer", "tutti i timer", "i timer"}
+_TUTTE_LE_SVEGLIE = {"tutte", "sveglie", "tutte le sveglie", "le sveglie"}
+_TUTTO = {"tutto", "timer e sveglie", "tutti i timer e le sveglie", "tutti i timer e tutte le sveglie"}
+
+
 async def _annulla_timer(id_o_etichetta: str) -> str:
     chiave = id_o_etichetta.strip()
     if not chiave:
         raise UserError("Indica l'id o l'etichetta del timer da annullare (vedi azione 'lista'), oppure 'tutti'.")
+    n = normalizza(chiave) or chiave
+    # "tutti i timer" non deve togliere anche la sveglia di domattina
+    tipi = {"timer", "sveglia"} if n in _TUTTO else {"timer"} if n in _TUTTI_I_TIMER else set()
+    tipi = tipi or ({"sveglia"} if n in _TUTTE_LE_SVEGLIE else set())
+    if tipi and not TIMER.trova(chiave, tipi) and TIMER.trova(chiave, set()):
+        tipi = set()  # un timer che si chiama proprio così
     stato = await _stato_bridge()
     if stato is not None:
         TIMER.riconcilia(stato)
     solo_echo = _voci_solo_echo(stato or {})  # prima di annullare quelli del server, che sono anche sull'Echo
-    eliminati = TIMER.annulla(chiave)
-    await TIMER.annulla_echo(eliminati)
-    righe = [_descr_timer(t) for t in eliminati]
-    tutti = normalizza(chiave) in ("tutti", "all", "*")
-    n = normalizza(chiave)
+    fatti, falliti = [], []
+    eliminati = []
+    for t in TIMER.trova(chiave, tipi):
+        errore = await TIMER.annulla_echo(t)
+        if errore:  # resta anche qui: sull'Echo suonerà
+            falliti.append((_descr_timer(t), errore))
+        else:
+            eliminati.append(t)
+            fatti.append(_descr_timer(t))
+    TIMER.togli(eliminati)
     for echo, tipo, x in solo_echo:
         corrisponde = n in (normalizza(str(x.get("id", ""))), normalizza(x.get("name") or ""))
-        if (tutti and tipo == "timer") or (corrisponde and not tutti):
-            percorso = "/api/timers" if tipo == "timer" else "/api/alarms"
-            with contextlib.suppress(echo_bridge.BridgeError):
-                await echo_bridge.richiesta(percorso, {"action": "cancel", "name": x["id"], "echo": echo})
-                righe.append(_descr_voce_echo(echo, tipo, x).lstrip("- "))
+        if tipo in tipi or (corrisponde and not tipi):
+            errore = await _annulla_sul_bridge(tipo, x["id"], echo)
+            riga = _descr_voce_echo(echo, tipo, x).lstrip("- ")
+            if errore:
+                falliti.append((riga, errore))
+            else:
+                fatti.append(riga)
+    righe = ["Annullati:", *fatti] if fatti else []
+    if falliti:
+        righe += [f"NON annullati, suoneranno ancora ({falliti[0][1]}):", *(d for d, _ in falliti)]
     if not righe:
+        sveglie = [t for t in TIMER.timer.values() if t["tipo"] == "sveglia"]
+        if tipi == {"timer"} and sveglie:
+            raise UserError(
+                f"Nessun timer attivo. Le sveglie ({len(sveglie)}) restano: per annullarle indica 'sveglie' o "
+                "l'etichetta."
+            )
         raise UserError(f"Nessun timer o sveglia corrisponde a '{id_o_etichetta}'. Usa l'azione 'lista'.")
-    return "Annullati:\n" + "\n".join(righe)
+    return "\n".join(righe)
 
 
 @tool(

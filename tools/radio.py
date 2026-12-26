@@ -70,7 +70,7 @@ async def radio(
     if destinazione == "all":
         raise UserError("La radio si ascolta su un Echo alla volta: indica quale.")
     if azione == "stop":
-        LETTORE.attivo = False
+        LETTORE.ferma()
         try:
             await echo_bridge.richiesta("/api/music", {"action": "stop", "echo": destinazione})
         except echo_bridge.BridgeError as e:
@@ -91,22 +91,15 @@ async def radio(
         logo = (s.get("favicon") or "").strip()  # elenco pubblico modificabile da chiunque: stesso controllo del flusso
         if not logo.startswith(("http://", "https://")) or not (await asyncio.to_thread(url_consentito, logo))[0]:
             logo = ""
-        LETTORE.attivo = False  # ferma l'avanzamento della coda musicale, se c'era
+        LETTORE.ferma()  # ferma l'avanzamento della coda musicale, se c'era
         avanza("Avvio la radio sull'Echo")
         try:
-            r = await echo_bridge.richiesta(
-                "/api/music",
-                {
-                    "action": "play",
-                    "url": url,
-                    "title": s["name"].strip(),
-                    "live": True,
-                    "echo": destinazione,
-                    **({"image": logo} if logo else {}),
-                },
-            )
+            dati = {"url": url, "title": s["name"].strip(), "live": True, **({"image": logo} if logo else {})}
+            r = await echo_bridge.richiesta("/api/music", {"action": "play", "echo": destinazione, **dati})
         except echo_bridge.BridgeError as e:
             raise UserError(str(e)) from e
         dove = r.get("echo") or destinazione or "Echo"
+        LETTORE.avvia_diretta(r.get("echo") or destinazione, dati)  # se il flusso si interrompe riparte da solo
+        LETTORE.avvia_monitor()
         return rispondi(f"In onda {_descr(s)} su {dove}.", f"Ecco {s['name'].strip()}.")
     raise UserError(f"Le stazioni trovate per '{nome}' non hanno un flusso utilizzabile.")

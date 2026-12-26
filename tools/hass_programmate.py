@@ -6,30 +6,38 @@ vengono ricontrollate anche al momento dell'esecuzione. Le azioni restano progra
 """
 
 import asyncio
+import contextlib
 import json
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from mcp.server.fastmcp import Context
 
-from nucleo.configurazione import DATA_DIR, logger
+from nucleo import echo_bridge
+from nucleo.configurazione import DATA_DIR, TZ, logger
 from nucleo.invii import chiedi_conferma, prendi_attesa
-from nucleo.server import UserError, tool
+from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import JsonStore, fmt_dt, now, parse_data_ora, parse_durata
 from nucleo.workspace import IdConversazioneFacoltativo
 from tools.home_assistant import (
-    _AZIONI_VOCALI,
     _DOMINI_SENZA_ENTITA,
+    EntitaInesistente,
+    HassNonRaggiungibile,
     _controlla_entita,
     _controlla_servizio,
     _estrai_entita,
+    azione_vocale,
     client_hass,
+    dati_visibili,
 )
 
 MAX_GIORNI = 31
 MAX_AZIONI = 50
+RITARDO_MAX = 3600  # secondi di ritardo oltre i quali un'azione non si esegue più (server spento all'orario)
+RITARDO_MAX_SENSIBILI = 300  # lo stesso per le azioni che hanno chiesto conferma (serrature, garage, cancelli)
+ATTESE_TENTATIVI = (10, 20, 30, 60, 90, 90)  # secondi tra un tentativo e l'altro se Home Assistant non risponde
 
 
 def quando_da_testo(quando: str) -> datetime:
@@ -37,11 +45,16 @@ def quando_da_testo(quando: str) -> datetime:
     t = (quando or "").strip()
     if not t:
         raise UserError("Indica quando eseguire l'azione (es. 'alle 23', 'tra 30 minuti', 'domani 7:00').")
+    secondi = None
     m = re.match(r"^(?:tra|fra)\s+(.+)$", t, re.I)
     if m:
-        dt = now() + timedelta(seconds=parse_durata(m.group(1)))
+        with contextlib.suppress(UserError):  # non è solo una durata, es. 'tra 3 giorni alle 10'
+            secondi = parse_durata(m.group(1))
+    if secondi is not None:
+        # in UTC: 'tra 2 ore' resta di 2 ore anche se nel frattempo cambia l'ora legale
+        dt = (datetime.now(UTC) + timedelta(seconds=secondi)).astimezone(TZ)
     else:
-        dt, ha_ora = parse_data_ora(t)
+        dt, ha_ora = parse_data_ora(t, futuro=True)
         if not ha_ora:
             raise UserError("Indica anche l'ora (es. 'domani alle 7:00').")
     if dt <= now() + timedelta(seconds=5):
@@ -57,7 +70,9 @@ class GestoreProgrammate:
         self._attese: dict[str, asyncio.Task] = {}
 
     def voci(self) -> list[dict]:
-        return self.archivio.load()
+        voci = self.archivio.load()
+        # una voce rovinata (file modificato a mano) non deve bloccare le altre né l'avvio del server
+        return [v for v in voci if isinstance(v, dict) and {"id", "quando", "dominio", "servizio"} <= v.keys()]
 
     def avvia(self) -> None:
         """Riprende le azioni salvate (chiamata all'avvio del server)."""
@@ -109,24 +124,53 @@ class GestoreProgrammate:
 
     async def _attendi(self, voce: dict) -> None:
         try:
-            ritardo = (datetime.fromisoformat(voce["quando"]) - now()).total_seconds()
-            if ritardo > 0:
-                await asyncio.sleep(ritardo)
-            if ritardo < -3600:  # server spento all'orario previsto da più di un'ora: non la eseguo in ritardo
+            quando = datetime.fromisoformat(voce["quando"])
+            # a tratti di un minuto: un'attesa unica slitta se il container viene sospeso o l'orologio corretto
+            while (mancano := (quando - now()).total_seconds()) > 0:
+                await asyncio.sleep(min(mancano, 60))
+            # server spento all'orario previsto: in ritardo solo di poco, soprattutto per serrature e garage
+            if -mancano > (RITARDO_MAX_SENSIBILI if voce.get("confermata") else RITARDO_MAX):
                 self._aggiorna(voce["id"], stato="saltata", esito="server non attivo all'orario previsto")
+                await avvisa_non_eseguita(voce, "il server non era attivo all'orario previsto")
                 return
-            esito = await esegui_programmata(voce)
+            esito = await self._esegui_con_tentativi(voce)
             self._aggiorna(voce["id"], stato="eseguita", esito=esito)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.warning(f"[hass] azione programmata {voce['id']} non riuscita: {e}")
             self._aggiorna(voce["id"], stato="errore", esito=str(e)[:300])
+            motivo = "Home Assistant non risponde" if isinstance(e, HassNonRaggiungibile) else str(e)[:150]
+            await avvisa_non_eseguita(voce, motivo)
         finally:
             self._attese.pop(voce["id"], None)
 
+    async def _esegui_con_tentativi(self, voce: dict) -> str:
+        """Riprova finché Home Assistant è spento o in avvio (fino a 5 minuti); gli altri errori sono definitivi."""
+        for attesa in ATTESE_TENTATIVI:
+            try:
+                return await esegui_programmata(voce)
+            except (HassNonRaggiungibile, EntitaInesistente) as e:
+                logger.warning(f"[hass] azione programmata {voce['id']}: {e} Riprovo tra {attesa} s.")
+                await asyncio.sleep(attesa)
+        return await esegui_programmata(voce)
+
 
 PROGRAMMATE = GestoreProgrammate()
+
+
+async def avvisa_non_eseguita(voce: dict, motivo: str) -> None:
+    """Dice all'utente che un'azione programmata non è stata eseguita: sul telefono o, se non si può, sull'Echo."""
+    from tools import hass_extra
+
+    testo = f"Azione programmata non eseguita: {_azione(voce)}. Motivo: {motivo.rstrip('.')}."
+    try:
+        if FUNZIONALITA.get("notifica_telefono"):
+            await hass_extra.invia_notifica(testo, "Casa")
+            return
+    except Exception as e:
+        logger.info(f"[hass] avviso sul telefono non riuscito: {e}")
+    await echo_bridge.annuncia(testo)
 
 
 async def esegui_programmata(voce: dict) -> str:
@@ -138,13 +182,13 @@ async def esegui_programmata(voce: dict) -> str:
         raise UserError("Home Assistant è ora in sola lettura: azione non eseguita.")
     dominio, servizio = _controlla_servizio(voce["dominio"], voce["servizio"])
     ids, dati = _estrai_entita(voce["entity_id"], voce.get("dati"))
-    sensibili = await _controlla_entita(h, dominio, ids)
+    sensibili = await _controlla_entita(h, dominio, ids, servizio, dati)
     if sensibili and not voce.get("confermata"):
         raise UserError(f"Azione su {', '.join(sensibili)} non confermata dall'utente: non eseguita.")
     if ids:
         dati["entity_id"] = ids if len(ids) > 1 else ids[0]
     h.registra_audit(
-        f"PROGRAMMATA {voce['id']} {dominio}.{servizio} {json.dumps(dati, ensure_ascii=False)} "
+        f"PROGRAMMATA {voce['id']} {dominio}.{servizio} {json.dumps(dati_visibili(dati), ensure_ascii=False)} "
         f"confermato={bool(voce.get('confermata'))}"
     )
     await asyncio.to_thread(h.chiama_servizio, dominio, servizio, dati)
@@ -152,11 +196,15 @@ async def esegui_programmata(voce: dict) -> str:
     return f"eseguita alle {now().strftime('%H:%M')}"
 
 
+def _azione(v: dict) -> str:
+    verbo = azione_vocale(v["dominio"], v["servizio"])
+    return f"{verbo} {v['entity_id'] or (v['servizio'] if v['dominio'] == 'script' else v['dominio'])}"
+
+
 def _descrizione(v: dict) -> str:
-    verbo = _AZIONI_VOCALI.get(v["servizio"], v["servizio"].replace("_", " "))
-    testo = f"[{v['id']}] {fmt_dt(datetime.fromisoformat(v['quando']))}: {verbo} {v['entity_id'] or v['dominio']}"
+    testo = f"[{v['id']}] {fmt_dt(datetime.fromisoformat(v['quando']))}: {_azione(v)}"
     if v.get("dati"):
-        testo += f" {json.dumps(v['dati'], ensure_ascii=False)}"
+        testo += f" {json.dumps(dati_visibili(v['dati']), ensure_ascii=False)}"
     if v.get("stato", "programmata") != "programmata":
         testo += f" — {v['stato']}" + (f" ({v['esito']})" if v.get("esito") else "")
     return testo
@@ -229,7 +277,7 @@ async def hass_programma(
         raise UserError(f"Servizio {dominio}.{servizio} inesistente.")
     if not ids and dominio not in _DOMINI_SENZA_ENTITA:
         raise UserError("Specifica entity_id (usa hass_cerca_entita per trovarlo).")
-    sensibili = await _controlla_entita(h, dominio, ids)
+    sensibili = await _controlla_entita(h, dominio, ids, servizio, dati)
     voce = {
         "dominio": dominio,
         "servizio": servizio,
@@ -240,8 +288,7 @@ async def hass_programma(
     if sensibili and not confermata:
         stati = {e["entity_id"]: e for e in await asyncio.to_thread(h.stati)}
         nomi = [(stati.get(i, {}).get("attributes") or {}).get("friendly_name") or i for i in sensibili]
-        verbo = _AZIONI_VOCALI.get(servizio, servizio.replace("_", " "))
-        frase = f"Confermi: {fmt_dt(quando_dt)} {verbo} {', '.join(nomi)}?"
+        frase = f"Confermi: {fmt_dt(quando_dt)} {azione_vocale(dominio, servizio)} {', '.join(nomi)}?"
         attesa = await chiedi_conferma(
             ctx,
             "hass_programma",

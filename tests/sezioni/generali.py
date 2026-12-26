@@ -35,6 +35,13 @@ async def esegui(k):
         "Priolo Gargallo" in t and "ADESSO" in t and "PREVISIONI" in t and "parzialmente nuvoloso" in t,
         t,
     )
+    for nome, atteso in (("Barcellona", "ES"), ("Parigi", "FR"), ("Alessandria", "IT"), ("Nicosia", "IT")):
+        t = testo(await call("meteo", localita=nome))
+        check(
+            f"meteo: '{nome}' è quella giusta tra le omonime",
+            t.splitlines()[0].split(" (")[0].endswith(atteso),
+            t[:200],
+        )
     t = testo(await call("meteo", latitudine=37.1, longitudine=15.2))
     check("meteo per coordinate", "ADESSO" in t, t)
     t = testo(await call("converti_valuta", importo=100, da="eur", a="usd"))

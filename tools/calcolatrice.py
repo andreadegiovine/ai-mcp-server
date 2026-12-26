@@ -28,6 +28,17 @@ def _fattoriale(n):
     return math.factorial(int(n))
 
 
+def _limitata(fn):
+    """comb e perm con numeri enormi terrebbero occupato il server per minuti."""
+
+    def calcola(n, *altri):
+        if n > 20000:
+            raise ValueError("numeri troppo grandi (massimo 20000)")
+        return fn(n, *altri)
+
+    return calcola
+
+
 _OPERATORI = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -74,15 +85,64 @@ _FUNZIONI = {
     "max": max,
     "sum": lambda *a: sum(a),
     "media": lambda *a: sum(a) / len(a),
-    "comb": math.comb,
-    "perm": math.perm,
+    "comb": _limitata(math.comb),
+    "perm": _limitata(math.perm),
 }
+# Con questi argomenti la virgola separa i valori; altrove è il separatore decimale italiano (3,5)
+_PIU_ARGOMENTI = {"atan2", "log", "round", "gcd", "lcm", "hypot", "min", "max", "sum", "media", "comb", "perm"}
 _COSTANTI = {"pi": math.pi, "pigreco": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf}
+
+
+def _percentuale(nodo) -> int | float | None:
+    """Il numero di una percentuale scritta nell'espressione ('15%'), altrimenti None."""
+    if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Name) and nodo.func.id == "_percento":
+        return nodo.args[0].value
+    return None
+
+
+def _numeri_italiani(expr: str) -> str:
+    """Porta alla forma con il punto i numeri scritti all'italiana: 3,5 -> 3.5; 1.250,50 -> 1250.50."""
+    expr = re.sub(r"(?<![\d.,])\d{1,3}(?:\.\d{3})+,\d+(?![\d.,])", lambda m: m[0].replace(".", ""), expr)
+    expr = re.sub(r"(?<![\d.,])\d{1,3}(?:\.\d{3}){2,}(?![\d.,])", lambda m: m[0].replace(".", ""), expr)
+    pezzi, aperte = [], []  # per ogni parentesi aperta: True se le virgole separano gli argomenti
+    for i, c in enumerate(expr):
+        if c == "(":
+            nome = re.search(r"([A-Za-z_]\w*)\s*$", expr[:i])
+            # con il punto e virgola come separatore ("max(1,5; 2)") la virgola è decimale
+            fine = _chiusura(expr, i)
+            aperte.append(bool(nome) and nome[1] in _PIU_ARGOMENTI and ";" not in expr[i:fine])
+        elif c == ")" and aperte:
+            aperte.pop()
+        elif c == ";" and aperte:
+            c = ","
+        elif c == "," and not (aperte and aperte[-1]) and expr[i - 1 : i].isdigit() and expr[i + 1 : i + 2].isdigit():
+            c = "."
+        pezzi.append(c)
+    return "".join(pezzi)
+
+
+def _chiusura(expr: str, inizio: int) -> int:
+    livello = 0
+    for i in range(inizio, len(expr)):
+        livello += (expr[i] == "(") - (expr[i] == ")")
+        if livello == 0:
+            return i
+    return len(expr)
 
 
 def _valuta(nodo):
     if isinstance(nodo, ast.Constant) and isinstance(nodo.value, (int, float)) and not isinstance(nodo.value, bool):
         return nodo.value
+    if _percentuale(nodo) is not None:
+        return _percentuale(nodo) / 100
+    if (
+        isinstance(nodo, ast.BinOp)
+        and isinstance(nodo.op, (ast.Add, ast.Sub))
+        and _percentuale(nodo.right) is not None
+        and _percentuale(nodo.left) is None
+    ):  # come su una calcolatrice: 200+10% = 220, 150-20% = 120
+        p = _percentuale(nodo.right)
+        return _valuta(nodo.left) * (100 + p if isinstance(nodo.op, ast.Add) else 100 - p) / 100
     if isinstance(nodo, ast.BinOp) and type(nodo.op) in _OPERATORI:
         return _OPERATORI[type(nodo.op)](_valuta(nodo.left), _valuta(nodo.right))
     if isinstance(nodo, ast.UnaryOp) and type(nodo.op) in _OPERATORI:
@@ -105,8 +165,12 @@ def calcola_espressione(espressione: str):
     if len(expr) > 500:
         raise ValueError("espressione troppo lunga")
     expr = expr.replace("×", "*").replace("÷", "/").replace("^", "**").replace("√", "sqrt").replace("π", "pi")
-    # Percentuali: "200 * 15%" -> "200 * (15/100)" (il % seguito da cifra/nome resta modulo)
-    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-zA-Z])", r"(\1/100)", expr)
+    if "_percento" in expr:
+        raise ValueError("elemento non consentito")
+    expr = _numeri_italiani(expr)
+    # Percentuali: "10% di 200", "200 * 15%", "200 + 10%" (il % seguito da cifra/nome resta modulo)
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*(?:di|del|della|of)\s+(?=[\d(a-zA-Z])", r"_percento(\1)*", expr)
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-zA-Z])", r"_percento(\1)", expr)
     return _valuta(ast.parse(expr, mode="eval").body)
 
 

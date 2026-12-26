@@ -12,10 +12,13 @@ from nucleo.avanzamento import avanza
 from nucleo.configurazione import env_bool, env_int, env_str
 from nucleo.invii import (
     ALLEGATI_MAX_MB,
+    InvioNonPartito,
     carica_allegato,
     chiedi_conferma,
     controlla_allegati,
+    invio_da_ripetere,
     lista_testi,
+    nomi_allegati,
     prendi_attesa,
     registra_invio,
 )
@@ -46,11 +49,15 @@ def _invia_email_sync(dati: dict) -> None:
     residuo = ALLEGATI_MAX_MB * 1024 * 1024
     for i, sorgente in enumerate(dati["allegati"], 1):
         avanza(f"Preparo l'allegato {i} di {len(dati['allegati'])}", i, len(dati["allegati"]))
-        contenuto, nome, mime = carica_allegato(sorgente, residuo)
+        try:
+            contenuto, nome, mime = carica_allegato(sorgente, residuo)
+        except Exception as e:
+            raise InvioNonPartito(f"Email non inviata: allegato non disponibile ({e}).") from e
         residuo -= len(contenuto)
         principale, _, secondario = mime.partition("/")
         msg.add_attachment(contenuto, maintype=principale, subtype=secondario or "octet-stream", filename=nome)
     avanza("Mi collego al server di posta")
+    in_consegna = False  # da qui un errore di rete non dice se il server l'ha già accettata
     try:
         if SMTP_PORT == 465:
             server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30, context=ssl.create_default_context())
@@ -62,16 +69,23 @@ def _invia_email_sync(dati: dict) -> None:
             if SMTP_USER:
                 server.login(SMTP_USER, SMTP_PASSWORD)
             avanza("Invio dell'email")
+            in_consegna = True
             server.send_message(msg)
     except smtplib.SMTPAuthenticationError:
-        raise UserError(
+        raise InvioNonPartito(
             "Credenziali SMTP rifiutate. Con Gmail serve una 'password per le app' (account con verifica in "
             "due passaggi)."
         )
     except smtplib.SMTPRecipientsRefused:
         raise UserError(f"Il server di posta ha rifiutato il destinatario {dati['a']}.")
     except (smtplib.SMTPException, OSError) as e:
-        raise UserError(f"Invio email non riuscito: {type(e).__name__}: {e}")
+        rifiutata = isinstance(e, smtplib.SMTPResponseException)
+        if in_consegna and not rifiutata:
+            raise UserError(
+                f"Il collegamento si è interrotto durante l'invio ({type(e).__name__}): l'email potrebbe essere "
+                "partita. Fai controllare la posta inviata prima di riprovare."
+            )
+        raise InvioNonPartito(f"Invio email non riuscito: {type(e).__name__}: {e}")
 
 
 @tool(
@@ -129,12 +143,17 @@ async def invia_email(
             else f"Mando la mail a {chiave} all'indirizzo {indirizzo}?"
         )
         anteprima = f"A: {indirizzo}\nOggetto: {dati['oggetto']}\nTesto:\n{tronca(dati['testo'], 1500)}" + (
-            f"\nAllegati: {len(dati['allegati'])}" if dati["allegati"] else ""
+            f"\nAllegati ({len(dati['allegati'])}): {nomi_allegati(dati['allegati'])}" if dati["allegati"] else ""
         )
+        if dati["allegati"]:
+            frase += f" In allegato: {nomi_allegati(dati['allegati'])}."
         attesa = await chiedi_conferma(ctx, "email", dati, frase, anteprima, "invia_email", id_conversazione)
         if attesa is not None:
             return attesa
-    await asyncio.to_thread(_invia_email_sync, dati)
+    try:
+        await asyncio.to_thread(_invia_email_sync, dati)
+    except InvioNonPartito as e:
+        raise invio_da_ripetere(e, "email", dati, "invia_email", id_conversazione) from e
     registra_invio(f"EMAIL a={dati['a']} oggetto={dati['oggetto']!r} allegati={len(dati['allegati'])}")
     return f"Email inviata a {dati['a']} con oggetto '{dati['oggetto']}'" + (
         f" e {len(dati['allegati'])} allegati." if dati["allegati"] else "."

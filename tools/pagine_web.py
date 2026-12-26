@@ -5,6 +5,7 @@ import contextlib
 import io
 import os
 import re
+import secrets
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -25,6 +26,7 @@ from nucleo.workspace import (
     cartella_lavoro,
     percorso_workspace,
     relativo,
+    sottocartella,
 )
 
 try:
@@ -40,6 +42,7 @@ except ImportError:  # pragma: no cover
 
 WEB_CHUNK_CHARS = env_int("WEB_CHUNK_CHARS", 8000)
 DOWNLOAD_MAX_MB = env_int("DOWNLOAD_MAX_MB", 200)
+DOWNLOAD_MAX_SECONDI = 30 * 60  # tempo massimo di un download, anche se il sito continua a mandare dati
 
 
 _cache_pagine: dict[str, tuple[float, str]] = {}
@@ -254,8 +257,7 @@ async def screenshot_pagina(
             png = await page.screenshot(clip={"x": 0, "y": 0, "width": 1366, "height": altezza}, full_page=True)
         else:
             png = await page.screenshot()
-    cartella = base / "screenshot"
-    cartella.mkdir(exist_ok=True)
+    cartella = sottocartella("screenshot", base)
     nome = cartella / f"screenshot_{now():%Y%m%d_%H%M%S}.png"
     await asyncio.to_thread(nome.write_bytes, png)
     img = await asyncio.to_thread(immagine_a_contenuto, png, 1366)
@@ -295,9 +297,10 @@ async def scarica_file(
     nome = percorso_destinazione.strip() or (Path(urlparse(url).path).name or "download.bin")
     dest = percorso_workspace(nome, base)
     if dest.is_dir():
-        dest = dest / (Path(urlparse(url).path).name or "download.bin")
+        dest = percorso_workspace(str(dest / (Path(urlparse(url).path).name or "download.bin")), base)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".part")
+    # nome casuale: un file o un collegamento preparato con lo stesso nome non viene mai aperto
+    tmp = dest.with_name(f".{dest.name[:100]}.{secrets.token_hex(6)}.part")
     try:
         _, headers, finale = await asyncio.to_thread(
             http_get,
@@ -305,6 +308,7 @@ async def scarica_file(
             max_bytes=DOWNLOAD_MAX_MB * 1024 * 1024,
             timeout=60,
             verso_file=tmp,
+            tempo_max=DOWNLOAD_MAX_SECONDI,
             avanzamento="Scarico",
         )
         os.replace(tmp, dest)

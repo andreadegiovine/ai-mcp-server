@@ -81,11 +81,22 @@ def _intestazioni(conn: imaplib.IMAP4, uids: list[bytes]) -> list[dict]:
     return sorted(messaggi, key=lambda m: int(m["uid"]) if m["uid"].isdigit() else 0, reverse=True)
 
 
+def _contenuto(parte: email.message.EmailMessage) -> str:
+    try:
+        return parte.get_content()
+    except (LookupError, UnicodeError):  # codifica dichiarata sconosciuta o sbagliata ("x-unknown", "cp-850"...)
+        grezzo = parte.get_payload(decode=True) or b""
+        try:
+            return grezzo.decode("utf-8")
+        except UnicodeDecodeError:
+            return grezzo.decode("cp1252", errors="replace")
+
+
 def _testo(msg: email.message.EmailMessage) -> tuple[str, list[str]]:
     corpo = msg.get_body(preferencelist=("plain", "html"))
     testo = ""
     if corpo is not None:
-        testo = corpo.get_content()
+        testo = _contenuto(corpo)
         if corpo.get_content_type() == "text/html":
             testo = re.sub(r"(?is)<(script|style).*?</\1>", " ", testo)
             testo = unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?i)<br\s*/?>|</p>", "\n", testo)))

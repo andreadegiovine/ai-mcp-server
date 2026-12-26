@@ -5,7 +5,7 @@ import contextlib
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal
 from urllib.parse import parse_qs, urlparse
 
@@ -15,9 +15,10 @@ from nucleo import echo_bridge
 from nucleo.avanzamento import avanza
 from nucleo.brani_locali import BRANI
 from nucleo.configurazione import DATA_DIR, env_bool, env_int, logger
+from nucleo.esecutori import YOUTUBE, in_thread
 from nucleo.eventi_echo import gestore, nome_echo
 from nucleo.server import FUNZIONALITA, UserError, tool
-from nucleo.utilita import fmt_durata, normalizza
+from nucleo.utilita import JsonStore, fmt_durata, normalizza
 
 try:
     import yt_dlp
@@ -35,6 +36,12 @@ MUSIC_START_TIMEOUT = env_int("MUSIC_START_TIMEOUT", 45)
 MUSICA_CACHE_ORE = env_int("MUSICA_CACHE_ORE", 6)
 # secondi entro i quali il bridge deve cominciare a leggere un brano scaricato su questo server
 ATTESA_LETTURA = 8
+MAX_TENTATIVI_BRANO = 3  # risultati provati se i primi non si possono riprodurre
+# dopo un riavvio del server la musica riprende da sola solo se è stato breve; la coda resta comunque
+RIPRESA_ENTRO = 10 * 60
+SALVA_POSIZIONE_OGNI = 20  # secondi
+# secondi prima di far ripartire una radio il cui flusso si è interrotto; finiti i tentativi si rinuncia
+ATTESE_DIRETTA = (0, 5, 15, 30, 60)
 # cache di yt-dlp (player di YouTube e soluzione della firma): senza, ogni brano li ricalcola
 _CARTELLA_CACHE_YTDLP = DATA_DIR / "cache" / "yt-dlp"
 
@@ -61,6 +68,26 @@ def nome_brano(b: "Brano") -> str:
     """Titolo da dire a voce: senza etichette come "(Official Video)", con l'artista se c'è."""
     titolo = titolo_pulito(b.titolo)
     return f"{titolo} di {b.artista}" if b.artista and normalizza(b.artista) not in normalizza(titolo) else titolo
+
+
+class BranoNonRiproducibile(UserError):
+    """YouTube non dà l'audio di questo brano: gli altri possono funzionare."""
+
+
+def _motivo_youtube(e: Exception) -> str:
+    """L'errore di yt-dlp (in inglese e lungo) in poche parole da dire all'utente."""
+    testo = str(e).lower()
+    for indizi, motivo in (
+        (("confirm your age", "age-restricted"), "richiede la verifica dell'età"),
+        (("in your country", "geo restrict", "not made this video available"), "non è disponibile in Italia"),
+        (("private video",), "è un video privato"),
+        (("not a bot", "too many requests", "429"), "YouTube al momento rifiuta le richieste di questo server"),
+        (("unavailable", "removed", "terminated"), "non è più disponibile"),
+        (("timed out", "timeout", "resolve", "connection", "network"), "YouTube non risponde"),
+    ):
+        if any(i in testo for i in indizi):
+            return motivo
+    return "YouTube non lo rende disponibile"
 
 
 def titolo_pulito(titolo: str) -> str:
@@ -372,6 +399,26 @@ class LettoreMusicale:
         self._in_preparazione = ""  # id del brano
         self._locale = False  # il brano in corso è servito da questo server
         self._preriscaldo: asyncio.Task | None = None
+        self._compiti: set[asyncio.Task] = set()  # lavori in sottofondo: senza un riferimento Python può fermarli
+        self._fermate = 0  # quante volte l'utente ha fermato la musica: annulla un avvio ancora in preparazione
+        self._durata = 0.0  # secondi del brano in corso
+        self._ripresa = False  # brano avviato prima di un riavvio del server
+        self.diretta: dict | None = None  # radio avviata dallo strumento 'radio' (vedi avvia_diretta)
+        self.archivio = JsonStore(DATA_DIR / "musica.json", {})
+        self._salvato: tuple = ()
+        self._salvato_alle = 0.0
+        self._ultimo_errore = ""
+
+    def _in_sottofondo(self, coro) -> None:
+        compito = asyncio.get_running_loop().create_task(coro)
+        self._compiti.add(compito)
+        compito.add_done_callback(self._compiti.discard)
+
+    def ferma(self) -> None:
+        """L'utente ha fermato la musica: non parte più nulla, nemmeno quello che si stava preparando."""
+        self.attivo = False
+        self.diretta = None
+        self._fermate += 1
 
     async def trova(self, richiesta: str, n: int) -> list[Brano]:
         """Brani per la richiesta: dalla cache se la stessa richiesta è stata fatta da poco."""
@@ -379,7 +426,11 @@ class LettoreMusicale:
         voce = self._cache_ricerche.get(chiave)
         if voce and voce[0] > time.time():
             return voce[1]
-        brani = await asyncio.to_thread(self.yt.cerca, richiesta, n)
+        try:
+            brani = await in_thread(YOUTUBE, self.yt.cerca, richiesta, n)
+        except Exception as e:
+            logger.warning(f"[musica] ricerca non riuscita: {e}")
+            raise UserError(f"Ricerca su YouTube non riuscita: {_motivo_youtube(e)}.") from e
         if brani and MUSICA_CACHE_ORE > 0:
             if len(self._cache_ricerche) >= 200:
                 self._cache_ricerche.pop(next(iter(self._cache_ricerche)))
@@ -391,7 +442,11 @@ class LettoreMusicale:
         voce = self._cache_audio.get(brano.video_id)
         if voce and voce[0] > time.time():
             return voce[1], True
-        info = await asyncio.to_thread(self.yt.stream, brano.video_id)
+        try:
+            info = await in_thread(YOUTUBE, self.yt.stream, brano.video_id)
+        except Exception as e:
+            logger.warning(f"[musica] audio di {brano.descr()} non disponibile: {e}")
+            raise BranoNonRiproducibile(f"Non posso riprodurre {nome_brano(brano)}: {_motivo_youtube(e)}.") from e
         if len(self._cache_audio) >= 100:
             self._cache_audio.pop(next(iter(self._cache_audio)))
         self._cache_audio[brano.video_id] = (_scadenza_audio(info.get("url", "")), info)
@@ -453,12 +508,132 @@ class LettoreMusicale:
         """All'avvio del server prepara YouTube Music in sottofondo: la prima richiesta non aspetta."""
         prepara = getattr(self.yt, "preriscalda", None)
         if prepara is not None:
-            self._preriscaldo = asyncio.get_running_loop().create_task(asyncio.to_thread(prepara))
+            self._preriscaldo = asyncio.get_running_loop().create_task(in_thread(YOUTUBE, prepara))
 
     async def chiudi(self) -> None:
         if self._monitor:
             self._monitor.cancel()
+        self._salva(subito=True)
         BRANI.chiudi()
+
+    # ------------------------------------------------------------ riavvii del server
+
+    def _salva(self, *, subito: bool = False) -> None:
+        """Salva coda e brano in corso, se sono cambiati; la posizione nel brano solo ogni tanto."""
+        b = self.backend
+        stato = (
+            self.attivo,
+            self.indice,
+            self.radio,
+            b.echo if b else "",
+            b._url_corrente if b else "",
+            tuple(x.video_id for x in self.coda),
+            (self.diretta or {}).get("dati", {}).get("url"),
+        )
+        adesso = time.time()
+        if stato == self._salvato and not (
+            self.attivo and (subito or adesso - self._salvato_alle >= SALVA_POSIZIONE_OGNI)
+        ):
+            return
+        if not self._salvato and not self.coda and self.diretta is None:
+            return  # niente da ricordare: non si tocca quello che c'è
+        self._salvato, self._salvato_alle = stato, adesso
+        diretta = self.diretta and {k: self.diretta[k] for k in ("echo", "dati")}
+        try:
+            self.archivio.save(
+                {
+                    "salvato": adesso,
+                    "attivo": self.attivo,
+                    "echo": stato[3],
+                    "url": stato[4],
+                    "posizione": b.ultima_posizione if b else 0,
+                    "durata": self._durata,
+                    "indice": self.indice,
+                    "radio": self.radio,
+                    "coda": [asdict(x) for x in self.coda],
+                    "diretta": diretta,
+                }
+            )
+        except OSError as e:
+            logger.warning(f"[musica] coda non salvata: {e}")
+
+    async def _ripristina(self) -> None:
+        """Dopo un riavvio del server ritrova la coda e, se è stato breve, continua la musica che suonava."""
+        async with self._lock:
+            if self.backend is not None or self.coda or self.diretta is not None:
+                return
+            try:
+                dati = self.archivio.load()
+                if not dati:
+                    return
+                coda = [Brano(**x) for x in dati["coda"]]
+                indice, recente = int(dati["indice"]), time.time() - float(dati["salvato"]) < RIPRESA_ENTRO
+                posizione, durata = float(dati["posizione"]), float(dati["durata"] or 0)
+                if dati.get("diretta") and recente:
+                    self.avvia_diretta(dati["diretta"]["echo"], dati["diretta"]["dati"])
+            except (OSError, KeyError, TypeError, ValueError) as e:
+                logger.warning(f"[musica] coda salvata non leggibile: {e!r}")
+                return
+            if not 0 <= indice < len(coda):
+                return
+            self.coda, self.indice, self.radio = coda, indice, bool(dati.get("radio", True))
+            self._ids = {b.video_id for b in coda}
+            self._durata = durata
+            self.backend = BackendEcho(dati.get("echo") or "", self.yt)
+            self.backend._url_corrente, self.backend.ultima_posizione = dati.get("url") or "", posizione
+            if dati.get("attivo") and recente and self.diretta is None:
+                # il brano servito da questo server si interrompe con il riavvio: il monitor lo fa ripartire da dov'era
+                self.attivo = self._visto_play = self._ripresa = True
+                self._avvio = time.monotonic()
+                logger.info(f"[musica] ritrovata la coda dopo il riavvio: {self.corrente.descr()}")
+
+    # ------------------------------------------------------------ radio e altra musica che non è la coda
+
+    def avvia_diretta(self, echo: str, dati: dict) -> None:
+        """Ricorda la radio avviata sull'Echo, per farla ripartire se il flusso si interrompe."""
+        self.attivo = False
+        self._fermate += 1
+        self.diretta = {"echo": echo, "dati": dati, "tentativi": 0, "avvio": time.monotonic(), "caduta": 0.0}
+
+    async def _controlla_diretta(self) -> None:
+        d = self.diretta
+        s = await BackendEcho(d["echo"], self.yt)._stato()
+        if self.diretta is not d:
+            return
+        adesso = time.monotonic()
+        if s.get("state") != "idle":
+            if s.get("url") and s["url"] != d["dati"]["url"]:
+                self.diretta = None  # sta suonando altro
+            elif adesso - d["avvio"] > 60:
+                d["tentativi"] = 0
+            return
+        if s.get("reason") not in ("error", "finished"):  # fermata dall'utente o dallo spegnimento programmato
+            self.diretta = None
+            return
+        if d["tentativi"] >= len(ATTESE_DIRETTA):
+            logger.warning(f"[radio] {d['dati'].get('title')}: il flusso non riparte, rinuncio")
+            self.diretta = None
+            return
+        d["caduta"] = d["caduta"] or adesso
+        if adesso - d["caduta"] < ATTESE_DIRETTA[d["tentativi"]]:
+            return
+        d["tentativi"] += 1
+        d["avvio"], d["caduta"] = adesso, 0.0
+        logger.info(f"[radio] flusso interrotto, riprovo ({d['tentativi']}/{len(ATTESE_DIRETTA)})")
+        await BackendEcho(d["echo"], self.yt)._musica("play", **d["dati"])
+
+    async def fuori_coda(self) -> tuple[BackendEcho, dict] | None:
+        """(Echo, stato) di ciò che suona senza essere la coda in corso: una radio, o musica avviata da altri."""
+        if self.attivo and self.backend is not None:
+            return None
+        backend = BackendEcho((self.diretta or {}).get("echo") or echo_bridge.echo_predefinito(), self.yt)
+        s = await backend._stato()
+        if s.get("state") not in ("playing", "paused", "interrupted"):
+            return None
+        if self.backend is not None and s.get("url") and s["url"] == self.backend._url_corrente:
+            return None
+        backend.echo = backend.echo or s.get("echo") or ""
+        return backend, s
 
     async def risolvi_echo(self, echo: str) -> BackendEcho:
         """Backend per l'Echo indicato ('' o 'echo' = quello che ha ricevuto l'ultima richiesta vocale)."""
@@ -483,10 +658,8 @@ class LettoreMusicale:
             return self.backend
         return BackendEcho(nome, self.yt)
 
-    async def spegni_tra(self, minuti: float) -> str:
-        if self.backend is None:
-            raise UserError("Nessuna riproduzione avviata.")
-        await self.backend.spegni_tra(minuti)  # il bridge abbassa piano il volume prima di fermarsi
+    async def spegni_tra(self, minuti: float, backend: BackendEcho) -> str:
+        await backend.spegni_tra(minuti)  # il bridge abbassa piano il volume prima di fermarsi
         if minuti <= 0:
             return rispondi("Spegnimento programmato annullato.", "Ok, niente spegnimento.")
         quando = fmt_durata(minuti * 60)
@@ -499,6 +672,7 @@ class LettoreMusicale:
         riprova: stesso brano dopo un errore, dal punto in cui era arrivato."""
         brano = self.corrente
         t0 = time.monotonic()
+        fermate = self._fermate
         if not riprova:
             self.backend.ultima_posizione = 0.0
         da = self.backend.ultima_posizione
@@ -509,10 +683,14 @@ class LettoreMusicale:
         avanza("Preparo lo streaming del brano")
         info, da_cache = await self.audio(brano)
         locale = await self._apri_locale(brano, info)
-        if automatico and not self.attivo:
+        if (automatico and not self.attivo) or self._fermate != fermate:
             logger.info("[musica] fermata mentre si preparava il brano: non parte")
+            self.attivo = False
             return
         self._locale = locale is not None
+        self._durata = float(info.get("durata") or 0)
+        self._ripresa = False
+        self.diretta = None
         t1 = time.monotonic()
         self.attivo = True
         self._avvio = time.monotonic()
@@ -534,7 +712,7 @@ class LettoreMusicale:
         self._estendendo = True
         try:
             seme = self.coda[-1]
-            nuovi = await asyncio.to_thread(self.yt.simili, seme.video_id, 30)
+            nuovi = await in_thread(YOUTUBE, self.yt.simili, seme.video_id, 30)
             aggiunti = 0
             titoli = {normalizza(b.titolo) for b in self.coda}
             for b in nuovi:
@@ -553,37 +731,75 @@ class LettoreMusicale:
         finally:
             self._estendendo = False
 
+    async def _primo_riproducibile(self, brani: list[Brano]) -> Brano:
+        """Il primo dei risultati di cui YouTube dà l'audio (che resta in cache per l'avvio)."""
+        errore = None
+        for b in brani[:MAX_TENTATIVI_BRANO]:
+            try:
+                await self.audio(b)
+                return b
+            except BranoNonRiproducibile as e:
+                errore = errore or e
+                avanza("Il primo risultato non è disponibile, provo un'altra versione")
+        raise errore
+
+    def _istantanea(self) -> tuple[dict, str, float]:
+        nomi = ("backend", "coda", "indice", "radio", "attivo", "diretta", "_ids", "_fallimenti", "_ritentato")
+        nomi += ("_locale", "_visto_play", "_avvio", "_durata", "_ripresa")
+        b = self.backend
+        return {n: getattr(self, n) for n in nomi}, b._url_corrente if b else "", b.ultima_posizione if b else 0.0
+
+    def _rimetti(self, istantanea: tuple[dict, str, float]) -> None:
+        campi, url, posizione = istantanea
+        for nome, valore in campi.items():
+            setattr(self, nome, valore)
+        if self.backend is not None:
+            self.backend._url_corrente, self.backend.ultima_posizione = url, posizione
+
     async def riproduci(self, richiesta: str, echo: str, simili: bool) -> str:
-        inizio = time.monotonic()
+        inizio, fermate = time.monotonic(), self._fermate
         avanza("Cerco il brano su YouTube")
         # la ricerca del brano e quella dell'Echo sul bridge sono indipendenti: insieme
         brani, nuovo_backend = await asyncio.gather(self.trova(richiesta, 5), self.risolvi_echo(echo))
         ricerca = time.monotonic() - inizio
         if not brani:
             raise UserError(f"Nessun brano trovato su YouTube per '{richiesta}'.")
+        # fin qui, e finché l'audio non c'è, la musica in corso continua: se la richiesta fallisce non cambia nulla
+        brano = await self._primo_riproducibile(brani)
         async with self._lock:
-            if self.backend is not None and self.backend is not nuovo_backend and self.attivo:
-                with contextlib.suppress(Exception):
-                    await self.backend.stop()
-            self.backend = nuovo_backend
-            self.coda, self.indice, self.radio = [brani[0]], 0, simili
-            self._ids = {brani[0].video_id}
-            self._fallimenti = 0
-            await self._avvia_corrente(inizio, ricerca)
+            if self._fermate != fermate:
+                return rispondi("Avvio annullato: nel frattempo la musica è stata fermata.", "Ok, niente musica.")
+            prima = self._istantanea()
+            try:
+                if self.backend is not None and self.backend is not nuovo_backend and self.attivo:
+                    with contextlib.suppress(Exception):
+                        await self.backend.stop()
+                self.backend = nuovo_backend
+                self.coda, self.indice, self.radio = [brano], 0, simili
+                self._ids = {brano.video_id}
+                self._fallimenti = 0
+                await self._avvia_corrente(inizio, ricerca)
+            except BaseException:  # anche una richiesta annullata a metà
+                self._rimetti(prima)
+                raise
+            if self._fermate != fermate:
+                return rispondi("Avvio annullato: nel frattempo la musica è stata fermata.", "Ok, niente musica.")
         self.avvia_monitor()
         if simili:
-            asyncio.get_running_loop().create_task(self._estendi_coda())
+            self._in_sottofondo(self._estendi_coda())
+        altri = [b for b in brani if b is not brano]
         dettagli = (
-            f"In riproduzione: {brani[0].descr()} su {self.backend.nome}.\n"
+            f"In riproduzione: {brano.descr()} su {self.backend.nome}.\n"
+            + ("" if brano is brani[0] else f"(Il primo risultato, {brani[0].descr()}, non è riproducibile.)\n")
             + (
                 "Al termine continuerò con brani simili (radio)."
                 if simili
                 else "Riproduzione del solo brano richiesto."
             )
             + "\nAlternative trovate: "
-            + "; ".join(b.descr() for b in brani[1:4])
+            + "; ".join(b.descr() for b in altri[:3])
         )
-        return rispondi(dettagli, f"Ecco {nome_brano(brani[0])}.")
+        return rispondi(dettagli, f"Ecco {nome_brano(brano)}.")
 
     async def accoda(self, richiesta: str) -> str:
         brani = await self.trova(richiesta, 3)
@@ -611,12 +827,19 @@ class LettoreMusicale:
                 with contextlib.suppress(Exception):
                     await self.backend.stop()
             return rispondi("Coda terminata: non ci sono altri brani.", "Non ci sono altri brani.")
-        self.indice += 1
-        await self._avvia_corrente(automatico=automatico)
+        for tentativo in range(MAX_TENTATIVI_BRANO):
+            self.indice += 1
+            try:
+                await self._avvia_corrente(automatico=automatico)
+                break
+            except BranoNonRiproducibile:
+                # dal monitor i brani guasti li conta _brano_fallito; a richiesta si prova subito quello dopo
+                if automatico or tentativo + 1 == MAX_TENTATIVI_BRANO or self._prossimo is None:
+                    raise
         if not self.attivo:  # l'utente l'ha fermata nel frattempo
             return "Riproduzione fermata."
         if self.radio and len(self.coda) - self.indice <= 3:
-            asyncio.get_running_loop().create_task(self._estendi_coda())
+            self._in_sottofondo(self._estendi_coda())
         return rispondi(
             f"Ora in riproduzione: {self.corrente.descr()}", f"Passo al prossimo brano: {nome_brano(self.corrente)}."
         )
@@ -625,12 +848,18 @@ class LettoreMusicale:
         if self.indice <= 0:
             raise UserError("Non c'è un brano precedente.")
         self.indice -= 1
-        await self._avvia_corrente()
+        try:
+            await self._avvia_corrente()
+        except BranoNonRiproducibile:
+            self.indice += 1
+            raise
         return rispondi(
             f"Ora in riproduzione: {self.corrente.descr()}", f"Torno al brano precedente: {nome_brano(self.corrente)}."
         )
 
     async def _ciclo_monitor(self) -> None:
+        with contextlib.suppress(Exception):
+            await self._ripristina()
         while True:
             try:
                 await asyncio.sleep(2)
@@ -638,6 +867,12 @@ class LettoreMusicale:
                     async with self._lock:  # mai mentre parte un altro brano: lo stato sarebbe del precedente
                         if self.attivo:
                             await self._controlla_avanzamento()
+                elif self.diretta is not None:
+                    async with self._lock:
+                        if self.diretta is not None:
+                            await self._controlla_diretta()
+                self._ultimo_errore = ""
+                self._salva()
                 BRANI.pulisci()
                 if not self.attivo and len(BRANI):  # musica finita o fermata: i file non servono più
                     async with self._lock:
@@ -646,7 +881,9 @@ class LettoreMusicale:
             except asyncio.CancelledError:
                 return
             except Exception as e:
-                logger.warning(f"[musica] errore nel monitor: {e}")
+                if str(e) != self._ultimo_errore:  # con il bridge spento sarebbe lo stesso avviso ogni pochi secondi
+                    logger.warning(f"[musica] errore nel monitor: {e}")
+                    self._ultimo_errore = str(e)
                 await asyncio.sleep(5)
 
     async def evento(self, echo: str) -> None:
@@ -692,6 +929,10 @@ class LettoreMusicale:
             self.attivo = False
             return
         if st not in ("idle", "finito", "errore"):
+            return
+        if st == "finito" and self._ripresa and self._durata - self.backend.ultima_posizione > 20:
+            logger.info("[musica] brano interrotto dal riavvio del server: riparte da dov'era")
+            await self._avvia_corrente(automatico=True, riprova=True)
             return
         if st == "errore" or (st == "idle" and not self._visto_play):
             if st == "idle" and trascorso < MUSIC_START_TIMEOUT:
@@ -770,7 +1011,8 @@ async def musica_riproduci(richiesta: str, echo: str = "", simili: bool = True, 
         "Controlla la riproduzione musicale. azione: 'stato' (brano in corso, Echo, volume e prossimi brani: "
         "per 'che canzone è questa?'), 'accoda' (richiesta = brano da suonare subito dopo quello attuale, es. "
         "'dopo metti Volare'; se non c'è musica lo avvia), 'pausa', 'riprendi', 'stop', 'successivo' (salta), "
-        "'precedente', 'volume' (valore 0-100), 'alza_volume' / 'abbassa_volume' (valore = passo, default 10), "
+        "'precedente', 'volume' (valore da 0 a 10 come sull'Echo; oltre 10 è una percentuale), 'alza_volume' / "
+        "'abbassa_volume' (valore = di quanti livelli su 10, default 1), "
         "'radio_on' / 'radio_off' (continua o no con brani simili), 'spegni_tra' (valore = minuti, 0 annulla: "
         "ferma la musica dopo quel tempo, es. 'spegni la musica tra mezz'ora')."
     ),
@@ -811,8 +1053,15 @@ async def musica_controlla(
         return await L.accoda(richiesta.strip())
     if azione in ("volume", "alza_volume", "abbassa_volume"):
         return await _volume(azione, valore)
-    if L.backend is None:
-        raise UserError("Nessuna riproduzione avviata.")
+    fuori = None
+    if azione in ("pausa", "riprendi", "stop", "spegni_tra") or L.backend is None:
+        if azione == "stop":  # anche se il brano si sta ancora preparando
+            L._fermate += 1
+        fuori = await L.fuori_coda()
+        if fuori is None and L.backend is None:
+            raise UserError("Nessuna riproduzione avviata.")
+    if fuori is not None:  # una radio, o musica partita prima di un riavvio del server
+        return await _controlla_fuori_coda(azione, valore, *fuori)
     if azione == "pausa":
         await L.backend.pausa()
         return rispondi("In pausa.", "Musica in pausa.")
@@ -825,7 +1074,7 @@ async def musica_controlla(
         L.attivo = True
         return rispondi("Riprendo la riproduzione.", "Riprendo la musica.")
     if azione == "stop":
-        L.attivo = False
+        L.ferma()
         await L.backend.stop()
         return rispondi("Riproduzione interrotta.", "Musica fermata.")
     if azione == "successivo":
@@ -835,17 +1084,39 @@ async def musica_controlla(
         async with L._lock:
             return await L.precedente()
     if azione == "spegni_tra":
-        if valore is None:
-            raise UserError("Indica tra quanti minuti fermare la musica (valore).")
-        return await L.spegni_tra(max(0, int(valore)))
+        return await L.spegni_tra(_minuti(valore), L.backend)
     if azione in ("radio_on", "radio_off"):
         L.radio = azione == "radio_on"
         if L.radio:
-            asyncio.get_running_loop().create_task(L._estendi_coda())
+            L._in_sottofondo(L._estendi_coda())
         return rispondi(
             "Riproduzione continua di brani simili " + ("attivata." if L.radio else "disattivata."),
             "Finito questo brano continuo con brani simili." if L.radio else "Finito questo brano mi fermo.",
         )
+
+
+def _minuti(valore: int | None) -> int:
+    if valore is None:
+        raise UserError("Indica tra quanti minuti fermare la musica (valore).")
+    return max(0, int(valore))
+
+
+async def _controlla_fuori_coda(azione: str, valore: int | None, backend: BackendEcho, stato: dict) -> str:
+    """Comandi quando sull'Echo suona qualcosa che non è la coda di questo server."""
+    titolo = stato.get("title") or "la musica"
+    if azione == "pausa":
+        await backend.pausa()
+        return rispondi(f"In pausa: {titolo}.", "Musica in pausa.")
+    if azione == "riprendi":
+        await backend.riprendi()
+        return rispondi(f"Riprendo: {titolo}.", "Riprendo la musica.")
+    if azione == "stop":
+        LETTORE.ferma()
+        await backend.stop()
+        return rispondi("Riproduzione interrotta.", "Musica fermata.")
+    if azione == "spegni_tra":
+        return await LETTORE.spegni_tra(_minuti(valore), backend)
+    raise UserError(f"Sull'Echo c'è {titolo}, che non ha una coda di brani: chiedi una canzone per avviarne una.")
 
 
 async def _volume(azione: str, valore: int | None) -> str:
@@ -854,7 +1125,7 @@ async def _volume(azione: str, valore: int | None) -> str:
     if L.backend is not None and L.attivo:
         backend = L.backend
     else:
-        backend = BackendEcho(echo_bridge.echo_predefinito(), L.yt)
+        backend = BackendEcho((L.diretta or {}).get("echo") or echo_bridge.echo_predefinito(), L.yt)
     attuale = await backend.volume()
     if azione == "volume" and valore is not None:
         nuovo = percentuale_volume(valore)
@@ -864,7 +1135,9 @@ async def _volume(azione: str, valore: int | None) -> str:
         livello = livello_volume(attuale)
         return rispondi(f"Volume attuale: {livello} su 10 ({attuale}%)", f"Il volume è a {livello}.")
     else:
-        passo = percentuale_volume(abs(int(valore))) if valore else 10
+        # da 10 in su è una percentuale: un aumento di 10 livelli su 10 porterebbe sempre al massimo
+        passo = abs(int(valore)) if valore else 10
+        passo = passo * 10 if passo < 10 else passo
         nuovo = attuale + passo if azione == "alza_volume" else attuale - passo
     nuovo = max(0, min(100, nuovo))
     await backend.imposta_volume(nuovo)
@@ -887,6 +1160,22 @@ def livello_volume(percentuale: int) -> int:
 
 async def _stato() -> str:
     L = LETTORE
+    try:
+        fuori = await L.fuori_coda()
+    except UserError:
+        fuori = None  # bridge non raggiungibile: lo dice il resto della risposta
+    if fuori is not None:
+        backend, s = fuori
+        titolo, in_pausa = s.get("title") or "musica senza titolo", s["state"] == "paused"
+        with contextlib.suppress(UserError):
+            s["volume"] = await backend.volume()
+        vol = "non noto" if s.get("volume") is None else f"{livello_volume(s['volume'])} su 10"
+        dettagli = (
+            f"{'Radio' if s.get('live') or L.diretta else 'In riproduzione'}: {titolo}\n"
+            f"Stato: {'in pausa' if in_pausa else 'in riproduzione'} · volume {vol}\nEcho: {backend.nome}"
+        )
+        frase = f"È in pausa {titolo}." if in_pausa else f"Sta suonando {titolo}."
+        return rispondi(dettagli, frase, se="se chiede cosa sta suonando")
     if L.backend is None or L.corrente is None:
         return rispondi("Nessuna musica in riproduzione.", "Non sta suonando niente.")
     try:
