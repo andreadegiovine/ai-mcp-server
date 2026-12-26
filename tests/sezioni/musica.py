@@ -161,10 +161,13 @@ async def esegui(k):
     )
     B["guasti"] = {f"http://cdn.example/{v * 11}.m4a" for v in "ABCD"}
     await call("musica_riproduci", richiesta="queen")
-    await asyncio.sleep(7)
+    for _ in range(80):
+        if not L.attivo:
+            break
+        await asyncio.sleep(0.2)
     check(
-        "brani che non si aprono: saltati subito, coda chiusa dopo 3 di fila",
-        avvii()[n:] == ["A" * 11, "B" * 11, "C" * 11] and not L.attivo,
+        "brani che non si aprono: riprovati una volta e poi saltati, coda chiusa dopo 3 di fila",
+        avvii()[n:] == [v * 11 for v in "AABBCC"] and not L.attivo,
         (avvii()[n:], L.attivo),
     )
     B["guasti"] = set()

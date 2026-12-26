@@ -125,6 +125,7 @@ Il server espone **53 tool**, divisi in gruppi. Un gruppo non configurato viene 
 - **Browser:** una sessione Chromium persistente gestita da Playwright. I cookie, ad esempio il consenso di Google, vengono salvati in `data/browser_state.json`. Ogni richiesta apre la propria pagina, fino a `BROWSER_MAX_PAGES` pagine in parallelo, e il browser si riavvia da solo se va in crash. La [navigazione interattiva](#navigazione-interattiva) usa invece un contesto separato per ogni conversazione, che non viene salvato.
 - **Gestione degli errori:** ogni tool restituisce un messaggio leggibile dal modello, ad esempio "⚠️ Entità inesistente, usa hass_cerca_entita", invece di un traceback.
 - **Ciclo di vita:** all'avvio vengono ripristinati i timer e parte il monitor della musica. Allo spegnimento si chiudono browser e processi in background.
+- **Endpoint `/echo/events`:** riceve gli [eventi dal bridge](#eventi-dal-bridge) Echo; non usa `MCP_API_KEY`, che il bridge non può mandare.
 - **Endpoint `/health`:** risponde senza autenticazione con lo stato, la versione (commit) e il numero di tool.
 - **Manutenzione automatica:** un minuto dopo l'avvio, e poi ogni 24 ore, il server cancella i file vecchi (log dei processi, screenshot, cache dell'agente) e scrive nel log quanto spazio occupa ogni cartella dei dati. I registri `invii.log` e `hass_audit.log` vengono ruotati oltre 5 MB. Lo spazio occupato si vede anche con `--check`.
 
@@ -362,6 +363,7 @@ Il server legge il `.env`, ma non sovrascrive le variabili già impostate dal se
 | `ECHO_BRIDGE_TOKEN` | – | `API_TOKEN` del bridge, se impostato (segreto: nelle variabili fisse) |
 | `ECHO_BRIDGE_ECHO` | – | Echo predefinito; vuoto = quello che ha ricevuto l'ultima richiesta vocale |
 | `ECHO_NOTIFY_IF_NOT_PLAYED` | `true` | Se un annuncio non viene detto (es. "non disturbare"), lo lascia come notifica (anello giallo) |
+| `ECHO_EVENTI_TOKEN` | – | Token richiesto per mandare [eventi](#eventi-dal-bridge) a `/echo/events` (segreto: nelle variabili fisse). Vuoto = nessun token, ma si accettano solo dalla rete interna |
 
 ### Musica
 | Variabile | Default | Descrizione |
@@ -545,7 +547,7 @@ Le istruzioni generali per il modello (usare le fonti, mostrare le immagini con 
 1. **Ricerca:** YouTube Music (`ytmusicapi`, filtro brani), con ripiego su una ricerca YouTube tramite `yt-dlp`. Accetta anche link YouTube.
 2. **Brani simili:** la "radio" di YouTube Music per il brano, con ripiego sul mix `RD<videoId>` di YouTube. La coda si allunga da sola quando restano pochi brani, senza ripetizioni.
 3. **Riproduzione sull'Echo:** il server ricava con yt-dlp l'URL diretto dell'audio, comincia a scaricarlo e manda a `POST /api/music` del bridge un indirizzo su questo server, che il bridge suona sull'Echo (vedi il punto 9). Parametro `echo`: vuoto per l'Echo che ha ricevuto la richiesta, oppure il nome dell'Echo ("cucina"). Vedi [Echo (bridge vocale)](#echo-bridge-vocale).
-4. **Continuità stile Alexa:** un monitor controlla lo stato ogni 2 secondi. Quando un brano finisce passa al successivo; se non si apre lo salta (al massimo 3 volte di fila); se sull'Echo parte altro, o la musica viene **fermata** (spegnimento programmato, stop), interrompe la coda. Il motivo lo dice il bridge (`reason`: `finished`, `error`, `stopped`). Un bridge precedente al 22/12/2026 non lo dice: la musica può ripartire dopo lo spegnimento programmato, e un brano che non parte viene saltato dopo `MUSIC_START_TIMEOUT`.
+4. **Continuità stile Alexa:** un monitor controlla lo stato ogni 2 secondi. Con gli [eventi dal bridge](#eventi-dal-bridge) il controllo parte subito. Quando un brano finisce passa al successivo; se si interrompe o non si apre lo riprova una volta, con un indirizzo nuovo e dal punto in cui era arrivato, poi lo salta (dopo 3 brani falliti di fila si ferma); se sull'Echo parte altro, o la musica viene **fermata** (spegnimento programmato, stop), interrompe la coda. Il motivo lo dice il bridge (`reason`: `finished`, `error`, `stopped`). Un bridge precedente al 22/12/2026 non lo dice: la musica può ripartire dopo lo spegnimento programmato, e un brano che non parte viene saltato dopo `MUSIC_START_TIMEOUT`.
 5. **Avvio veloce:**
    - la ricerca del brano e quella dell'Echo sul bridge partono insieme;
    - YouTube Music viene preparato all'avvio del server;
@@ -867,6 +869,37 @@ Con [ai-echo-dot-bridge](https://github.com/andreadegiovine/ai-echo-dot-bridge) 
 - **URL di YouTube:** valgono solo per l'IP pubblico che li ha ricavati: server e bridge devono uscire su internet dalla stessa connessione.
 - **Rete:** se usi il [firewall del container](#firewall-del-container), consenti l'uscita verso l'IP del bridge sulla porta 8124.
 
+### Eventi dal bridge
+
+Il bridge può avvisare il server di quello che succede sull'Echo, con un `POST` per ogni evento. Nel file di configurazione del bridge (`echo-bridge.env`) imposta l'indirizzo di questo server e riavvia il bridge:
+
+```
+EVENT_WEBHOOK=http://<IP-SERVER-MCP>:8000/echo/events
+```
+
+| Evento | Cosa fa il server |
+|---|---|
+| Musica `finished` | Controlla subito lo stato sul bridge e fa partire il brano successivo |
+| Musica `error` | Riprova una volta lo stesso brano, poi passa al successivo; dopo 3 brani falliti di fila si ferma |
+| Musica `paused` | Niente: la coda resta com'è |
+| Richiesta `cancelled` ("Alexa, stop" mentre l'agente lavora) | Ferma i processi in background avviati da quell'Echo negli ultimi 5 minuti, senza annunciarne la fine |
+| Suoni `smoke_or_co_alarm` e `glass_break` | Avviso nel log (`ALLARME`), nessuna notifica. Il punto dove collegarla è `segnala_allarme` in `nucleo/eventi_echo.py` |
+| Pulsanti e wake word | Solo nel log di debug |
+| Tutti gli altri | Accettati e ignorati, con una riga nel log |
+
+- **Eventi persi o doppi:** il bridge non li ripete e l'ordine non è garantito. L'evento quindi fa solo partire il controllo: decide lo stato letto dal bridge. Il controllo della musica ogni 2 secondi resta attivo.
+- **Cosa annulla `cancelled`:** solo i processi di `terminale_esegui(in_background=true)`. Timer, promemoria, musica e azioni già fatte restano. Il server non riceve il nome dell'Echo insieme alla chiamata, quindi lo ricava dall'`id_conversazione`: un UUID è una chat di OpenWebUI e non viene mai annullato; `<id dell'Echo>-AAAAMMGG` indica l'Echo; con qualunque altro valore il processo si attribuisce all'Echo solo se il bridge ne ha uno solo.
+- **Strumenti in primo piano:** li interrompe il client con `notifications/cancelled`, e il comando del terminale in corso viene chiuso. Serve `ENABLE_ELICITATION=true` (il default): senza sessione l'annullamento non arriva allo strumento.
+- **Accesso senza token (default):** gli eventi si accettano solo da indirizzi della rete interna. Sono rifiutate (403) le richieste passate da un proxy che aggiunge `X-Forwarded-For`, `X-Real-IP`, `Forwarded` o `Via`, e quelle di una pagina web.
+- **Accesso con token:** imposta `ECHO_EVENTI_TOKEN` nelle [variabili fisse](#variabili-fisse), per esempio con il risultato di `openssl rand -hex 32`, e aggiungilo in fondo all'indirizzo: `http://<IP-SERVER-MCP>:8000/echo/events?token=<TOKEN>`. Con un token sbagliato la risposta è 401. Questo server non lo scrive mai nei log, ma il bridge sì: `httpx` vi registra l'indirizzo di ogni richiesta, finché il livello di quel logger non è `WARNING`.
+- **Server pubblicato con nginx:** il bridge non passa da lì, quindi conviene chiudere il percorso con `location /echo/ { return 404; }`.
+
+Prova da un computer della rete (risponde 204; con la musica ferma non succede nulla):
+
+```bash
+curl -i -X POST http://<IP-SERVER-MCP>:8000/echo/events -H 'Content-Type: application/json' -d '{"echo":"Echo Cucina","type":"music","event":"finished","title":"Prova"}'
+```
+
 ### Annunci vocali
 
 Ogni strumento dichiara alcune frasi brevi da dire a voce prima di usarlo ("Cerco su internet…", "Preparo il push…"). Il server le pubblica nella lista degli strumenti (`tools/list`), nel campo `_meta` di ogni strumento sotto la chiave `announcements`: `_meta` è il campo previsto da MCP per i metadati aggiuntivi, la chiave è una convenzione di questo progetto. Un client che non la conosce la ignora.
@@ -1039,7 +1072,7 @@ AGGIORNA_ISTANTANEA=1 /opt/mcp-server/venv/bin/python tests/run_tests.py autenti
 
 A ogni push GitHub Actions esegue lint (`ruff`), formattazione e tutta la suite su Python 3.11 e 3.12 ([`.github/workflows/test.yml`](.github/workflows/test.yml)); lo stato è nel badge in cima a questo README.
 
-Copre 478 controlli: autenticazione, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo (preparato in anticipo), cache delle ricerche e degli indirizzi audio, frasi brevi per l'utente, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, file della conversazione aperti nel browser (mock con CSS e script, confinamento alla cartella), avanzamento dal vivo dei tool lunghi (con un client che passa `progress_callback`: messaggi, valori crescenti, frequenza, attese, errori di invio, anche senza sessione) e strumenti invariati rispetto all'istantanea `tests/dati/strumenti.json`, Google Calendar (con un servizio simulato) e il parsing di date e durate.
+Copre 509 controlli: autenticazione, eventi dal bridge Echo, calcolatrice e protezioni, meteo, notizie, valute, memoria, lettura di pagine e PDF, blocchi anti-SSRF e anti DNS rebinding, immagini e screenshot, ripiego della ricerca, terminale (timeout, background, sandbox bubblewrap, segreti), ambienti di sviluppo (Node.js, Python con uv, Go, home persistente), tool sui file, Home Assistant (ricerca, stato, storico per ore o per periodo, statistiche a lungo termine via WebSocket, regole di sicurezza, conferme, audit), timer e sveglie sull'Echo, domande all'utente (in chat e con modulo interattivo), cartelle per conversazione (ID obbligatorio, creazione, confinamento, terminale e file nella stessa cartella, allegati), link firmati ai file (indirizzo ricavato dalla richiesta), GitHub (clone, commit, push con conferma, blocchi di sicurezza, pull request), lettura di documenti (Word, Excel, PowerPoint, OpenDocument, vecchi formati Office con LibreOffice, PDF anche protetti o scansionati con OCR, RTF, EPUB, email, archivi), rubrica, email e WhatsApp (richiesta del recapito, conferma obbligatoria, codici monouso, allegati, gateway OpenWA), musica sull'Echo con passaggio automatico al brano successivo (preparato in anticipo), cache delle ricerche e degli indirizzi audio, frasi brevi per l'utente, bridge Echo (annunci, "non disturbare", avviso dei processi), navigazione interattiva (clic, campi, conferma prima di inviare moduli o dati, cookie separati per conversazione, chiusura delle sessioni inattive), annunci vocali di ogni strumento, liste, telecamere, notifiche sul telefono e azioni programmate di Home Assistant, annunci e radio sugli Echo, posta IMAP in sola lettura, riepilogo della giornata, registro delle attività, rete separata della sandbox (proxy filtrante), limiti di output e file, mascheramento dei segreti nei log, revoca dei link, file della conversazione aperti nel browser (mock con CSS e script, confinamento alla cartella), avanzamento dal vivo dei tool lunghi (con un client che passa `progress_callback`: messaggi, valori crescenti, frequenza, attese, errori di invio, anche senza sessione) e strumenti invariati rispetto all'istantanea `tests/dati/strumenti.json`, Google Calendar (con un servizio simulato) e il parsing di date e durate.
 
 Richiede Chromium per Playwright. Se sono installati LibreOffice e tesseract, vengono provati anche i vecchi formati Office, gli OpenDocument e l'OCR; altrimenti quei test vengono saltati. Se Playwright non trova il browser, imposta `CHROMIUM_PATH`.
 
@@ -1065,6 +1098,7 @@ Non è coperto dai test automatici, perché richiede servizi esterni reali: le p
 │   ├── proxy_rete.py          # proxy filtrante: unica uscita di rete della sandbox e del browser
 │   ├── brani_locali.py        # brani scaricati e serviti al bridge in rete locale
 │   ├── echo_bridge.py         # client del bridge Echo (annunci, timer, sveglie, musica, volume)
+│   ├── eventi_echo.py         # eventi ricevuti dal bridge Echo (POST /echo/events) e registro dei gestori
 │   ├── manutenzione.py        # pulizia periodica, rotazione dei registri, versione
 │   └── link_file.py           # link firmati (revocabili) per mostrare i file nella chat
 ├── tools/                     # un modulo per gruppo di strumenti, con le proprie costanti
@@ -1117,4 +1151,5 @@ Lo stile del codice è controllato con `ruff` (`ruff check . && ruff format .`).
 | La musica parte lentamente | Guarda nel log la riga `[musica] tempi:`: se è lento l'«indirizzo audio», aggiorna `yt-dlp` e controlla che deno sia installato; se il totale è basso, il tempo va nel modello o nel bridge |
 | L'email non parte: "Credenziali SMTP rifiutate" | Con Gmail serve una password per le app, non la password dell'account |
 | WhatsApp: errore dal gateway | Controlla nella dashboard del gateway che la sessione sia collegata al telefono, che la chiave sia giusta e che `OPENWA_SESSION_ID` sia l'ID e non il nome della sessione |
+| Nel log del bridge: `webhook non raggiungibile`, oppure gli eventi non hanno effetto | Prova l'indirizzo di `EVENT_WEBHOOK` con il `curl` di [Eventi dal bridge](#eventi-dal-bridge): 401 = token sbagliato, 403 = la richiesta passa da un proxy o non arriva dalla rete interna |
 | L'Echo non suona i timer o non riproduce | `python mcp_server.py --check` deve elencare gli Echo; nel log cerca `[echo]` o `registrazione sull'Echo non riuscita`. 401 = `ECHO_BRIDGE_TOKEN` diverso da `API_TOKEN` del bridge |

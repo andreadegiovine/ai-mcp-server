@@ -15,6 +15,7 @@ from nucleo import echo_bridge
 from nucleo.avanzamento import avanza
 from nucleo.brani_locali import BRANI
 from nucleo.configurazione import DATA_DIR, env_bool, env_int, logger
+from nucleo.eventi_echo import gestore, nome_echo
 from nucleo.server import FUNZIONALITA, UserError, tool
 from nucleo.utilita import fmt_durata, normalizza
 
@@ -253,6 +254,7 @@ class BackendEcho:
         self.echo = echo  # vuoto = l'Echo dell'ultima richiesta vocale (fissato al primo play)
         self.yt = yt
         self._url_corrente = ""
+        self.ultima_posizione = 0.0  # secondi: dove era arrivato il brano all'ultimo controllo
 
     @property
     def nome(self) -> str:
@@ -264,17 +266,20 @@ class BackendEcho:
         except echo_bridge.BridgeError as e:
             raise UserError(str(e)) from e
 
-    async def riproduci(self, brano: Brano, info: dict, locale: str | None = None) -> None:
+    async def riproduci(self, brano: Brano, info: dict, locale: str | None = None, da: float = 0.0) -> None:
         """Manda al bridge l'audio del brano (info: da LettoreMusicale.audio) e ciò che gli Echo con schermo mostrano.
 
         locale: indirizzo su questo server, se il brano viene scaricato (vedi nucleo/brani_locali.py).
+        da: secondo da cui partire.
         Un bridge che non conosce artist, album, duration e image li ignora."""
         self._url_corrente = locale or info["url"]
+        self.ultima_posizione = da
         schermo = {
             "artist": brano.artista,
             "album": brano.album or info.get("album"),
             "duration": info.get("durata"),
             "image": brano.copertina or info.get("copertina"),
+            "seek": round(da),
         }
         avanza(f"Avvio la riproduzione su {self.nome}")
         r = await self._musica(
@@ -299,6 +304,8 @@ class BackendEcho:
             return {"finished": "finito", "error": "errore"}.get(s["reason"], "fermato")
         if st == "playing" and s.get("url") and self._url_corrente and s["url"] != self._url_corrente:
             return "altro"
+        if st != "idle" and isinstance(s.get("position"), int | float):
+            self.ultima_posizione = float(s["position"])
         if st == "interrupted":  # in pausa per la voce o un annuncio: riprende da sola
             return "paused"
         return {"playing": "playing", "paused": "paused", "idle": "idle"}.get(st, "attesa")
@@ -355,7 +362,8 @@ class LettoreMusicale:
         self._monitor: asyncio.Task | None = None
         self._avvio = 0.0
         self._visto_play = False
-        self._fallimenti = 0
+        self._fallimenti = 0  # brani falliti di fila
+        self._ritentato = False  # il brano in corso è già stato fatto ripartire dopo un errore
         self._estendendo = False
         self._ids: set[str] = set()
         self._cache_ricerche: dict[tuple[str, int], tuple[float, list[Brano]]] = {}
@@ -484,19 +492,33 @@ class LettoreMusicale:
         quando = fmt_durata(minuti * 60)
         return rispondi(f"La musica si fermerà tra {quando}.", f"Spengo la musica tra {quando}.")
 
-    async def _avvia_corrente(self, inizio: float | None = None, ricerca: float = 0.0) -> None:
+    async def _avvia_corrente(
+        self, inizio: float | None = None, ricerca: float = 0.0, *, automatico: bool = False, riprova: bool = False
+    ) -> None:
+        """automatico: lo decide il server, non l'utente: se intanto l'utente ferma la musica, non parte nulla.
+        riprova: stesso brano dopo un errore, dal punto in cui era arrivato."""
         brano = self.corrente
         t0 = time.monotonic()
+        if not riprova:
+            self.backend.ultima_posizione = 0.0
+        da = self.backend.ultima_posizione
+        self._ritentato = riprova
+        # del brano precedente non deve restare nulla, anche se l'audio di questo non si trova
+        self._locale = self._visto_play = False
+        self._avvio = t0
         avanza("Preparo lo streaming del brano")
         info, da_cache = await self.audio(brano)
         locale = await self._apri_locale(brano, info)
+        if automatico and not self.attivo:
+            logger.info("[musica] fermata mentre si preparava il brano: non parte")
+            return
         self._locale = locale is not None
         t1 = time.monotonic()
         self.attivo = True
         self._avvio = time.monotonic()
         self._visto_play = False
         logger.info(f"[musica] riproduco {brano.descr()} su {self.backend.nome}")
-        await self.backend.riproduci(brano, info, locale)
+        await self.backend.riproduci(brano, info, locale, da)
         t2 = time.monotonic()
         logger.info(
             f"[musica] tempi: {f'ricerca {ricerca:.1f}s, ' if inizio is not None else ''}"
@@ -578,18 +600,21 @@ class LettoreMusicale:
                 return rispondi(f"Aggiunto come prossimo brano: {b.descr()}", f"Dopo questo metto {nome_brano(b)}.")
         return await self.riproduci(richiesta, "", self.radio)
 
-    async def successivo(self) -> str:
+    async def successivo(self, automatico: bool = False) -> str:
         if not self.coda:
             raise UserError("Nessuna riproduzione in corso.")
         if self.indice + 1 >= len(self.coda) and self.radio:
             await self._estendi_coda()
         if self.indice + 1 >= len(self.coda):
             self.attivo = False
-            with contextlib.suppress(Exception):
-                await self.backend.stop()
+            if not automatico:  # a brano finito sull'Echo non c'è niente da fermare
+                with contextlib.suppress(Exception):
+                    await self.backend.stop()
             return rispondi("Coda terminata: non ci sono altri brani.", "Non ci sono altri brani.")
         self.indice += 1
-        await self._avvia_corrente()
+        await self._avvia_corrente(automatico=automatico)
+        if not self.attivo:  # l'utente l'ha fermata nel frattempo
+            return "Riproduzione fermata."
         if self.radio and len(self.coda) - self.indice <= 3:
             asyncio.get_running_loop().create_task(self._estendi_coda())
         return rispondi(
@@ -624,22 +649,37 @@ class LettoreMusicale:
                 logger.warning(f"[musica] errore nel monitor: {e}")
                 await asyncio.sleep(5)
 
+    async def evento(self, echo: str) -> None:
+        """Il bridge dice che un brano è finito o non si apre: subito il controllo che il monitor farebbe tra poco.
+
+        Decide lo stato del bridge, non l'evento: se è doppio o in ritardo, o se suona già altro, non succede nulla.
+        Il lock è quello del monitor e dei comandi: la coda (una sola, su un Echo alla volta) avanza una volta."""
+        async with self._lock:
+            if not self.attivo or self.backend is None:
+                return
+            if self.backend.echo and normalizza(self.backend.echo) != normalizza(echo):
+                logger.info(f"[musica] evento di {echo} ignorato: la coda suona su {self.backend.nome}")
+                return
+            await self._controlla_avanzamento()
+
     async def _controlla_avanzamento(self) -> None:
-        """Passa al brano successivo se quello in corso è finito o non si apre; se è stato fermato, chiude la coda."""
+        """Passa al brano successivo se quello in corso è finito; se non si apre lo riprova una volta, poi lo salta.
+
+        Se la musica è stata fermata chiude la coda."""
         st = await self.backend.stato()
         trascorso = time.monotonic() - self._avvio
         if (
             self._locale
             and self.corrente is not None
             and not BRANI.letture(self.corrente.video_id)
-            and (st == "errore" or (st in ("playing", "idle") and trascorso > ATTESA_LETTURA))
+            and ((st == "errore" and not self._ritentato) or (st in ("playing", "idle") and trascorso > ATTESA_LETTURA))
         ):
             logger.warning(
                 "[musica] il bridge non legge i brani da questo server (firewall? vedi MUSICA_URL_LOCALE): "
                 "uso l'indirizzo di YouTube"
             )
             BRANI.sospendi()
-            await self._avvia_corrente()
+            await self._avvia_corrente(automatico=True, riprova=st == "errore")
             return
         if st == "playing":
             self._visto_play = True
@@ -659,16 +699,42 @@ class LettoreMusicale:
             if self.corrente is not None:  # l'audio ricavato non si apre (es. scaduto): non riusarlo
                 self._cache_audio.pop(self.corrente.video_id, None)
                 BRANI.scarta(self.corrente.video_id)
-            self._fallimenti += 1
-            logger.warning(f"[musica] il brano non è riproducibile ({self._fallimenti}/3)")
-            if self._fallimenti >= 3:
-                self.attivo = False
+                if st == "errore" and not self._ritentato:
+                    logger.warning("[musica] il brano si è interrotto o non si apre: riprovo con un indirizzo nuovo")
+                    await self._avvia_corrente(automatico=True, riprova=True)
+                    return
+            if self._brano_fallito():
                 return
-        msg = await self.successivo()
+        try:
+            msg = await self.successivo(automatico=True)
+        except Exception:
+            # audio non trovato: al prossimo controllo si prosegue da qui. Con lo stato "errore" conta quel controllo
+            if st == "finito":
+                self._brano_fallito()
+            raise
         logger.info(f"[musica] {msg}")
+
+    def _brano_fallito(self) -> bool:
+        """Conta un brano fallito: dopo 3 di fila la coda si chiude (True)."""
+        self._fallimenti += 1
+        logger.warning(f"[musica] il brano non è riproducibile ({self._fallimenti}/3)")
+        if self._fallimenti >= 3:
+            self.attivo = False
+        return not self.attivo
 
 
 LETTORE = LettoreMusicale()
+
+
+@gestore(("music", "finished"), ("music", "error"))
+async def _brano_terminato(evento: dict) -> None:
+    await LETTORE.evento(nome_echo(evento))
+
+
+@gestore(("music", "paused"))
+async def _musica_in_pausa(evento: dict) -> None:
+    """In pausa, dall'Echo o da un comando: non parte niente e la coda resta com'è."""
+    logger.debug(f"[musica] in pausa su {nome_echo(evento)}")
 
 
 @tool(

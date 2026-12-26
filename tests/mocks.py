@@ -736,6 +736,7 @@ BRIDGE = {
     "volume": 0.4,
     "volume_camera": 0.3,
     "ultimo": "Echo Cucina",  # Echo dell'ultima richiesta vocale
+    "un_solo_echo": False,  # True = il bridge ha solo l'Echo della cucina
     "api_volume": True,  # False = bridge precedente a /api/volume
     "sleep": None,
     "guasti": set(),  # URL audio che il bridge non riesce ad aprire
@@ -781,24 +782,10 @@ def _bridge_mcp():
     async def echos(req):
         if await leggi(req) is None:
             return errore("unauthorized", 401)
-        return JSONResponse(
-            [
-                {
-                    "name": ECHO_NOME,
-                    "node": "echo-cucina",
-                    "address": "192.168.1.50",
-                    "connected": True,
-                    "volume": BRIDGE["volume"],
-                },
-                {
-                    "name": "Echo Camera",
-                    "node": "echo-camera",
-                    "address": "192.168.1.51",
-                    "connected": True,
-                    "volume": BRIDGE["volume_camera"],
-                },
-            ]
-        )
+        cucina = {"name": ECHO_NOME, "node": "echo-cucina", "address": "192.168.1.50", "connected": True}
+        camera = {"name": "Echo Camera", "node": "echo-camera", "address": "192.168.1.51", "connected": True}
+        elenco = [cucina | {"volume": BRIDGE["volume"]}, camera | {"volume": BRIDGE["volume_camera"]}]
+        return JSONResponse(elenco[:1] if BRIDGE["un_solo_echo"] else elenco)
 
     @m.custom_route("/api/volume", methods=["GET"])
     async def volume(req):

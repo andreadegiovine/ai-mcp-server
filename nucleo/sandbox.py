@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from nucleo.configurazione import WORKSPACE_DIR, env_int, env_str
+from nucleo.configurazione import WORKSPACE_DIR, env_int, env_str, logger
 from nucleo.proxy_rete import CODICE_INOLTRO, PORTA_SANDBOX, PROXY, SCRIPT_AVVIO
 from nucleo.server import UserError
 from nucleo.workspace import HOME_AGENTE, HOME_SANDBOX, env_sicuro, variabili_home
@@ -213,6 +213,11 @@ async def esegui_comando(comando: str, cwd: Path, timeout: int, base: Path | Non
         await proc.wait()
         nota = f"\n[TIMEOUT: processo terminato dopo {timeout}s]"
         codice = -9
+    except asyncio.CancelledError:  # richiesta annullata dal client ("Alexa, stop"): il comando non deve continuare
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        logger.info("[terminale] richiesta annullata: comando terminato")
+        raise
     return codice, uscita.testo() + nota, time.monotonic() - t0
 
 

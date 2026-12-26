@@ -110,8 +110,8 @@ class Avanzamento:
         self.attivo = False
         if self._task is not None:
             self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._task
+            # wait e non await del task: se nel frattempo il client annulla la richiesta, l'annullamento deve passare
+            await asyncio.wait([self._task])
 
 
 def _ha_progress_token(ctx) -> bool:

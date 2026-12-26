@@ -64,6 +64,7 @@ IN_SESSIONE = [
     "musica_locale",
     "annunci_radio",
     "echo_fine_processi",
+    "eventi_echo",
     "posta_riepilogo",
 ]
 DOPO = ["domande_modulo", "trasporto", "configurazione", "date_durate", "calendario", "navigazione", "annunci"]

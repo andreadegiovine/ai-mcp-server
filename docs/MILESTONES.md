@@ -6,6 +6,26 @@ Legenda: ✅ completato · 🔄 in corso · ⏳ da fare · 💡 idea da valutare
 
 ---
 
+## 2026-12-26 · Eventi dal bridge Echo
+
+### Attività svolte
+- ✅ `POST /echo/events` (`nucleo/eventi_echo.py`): token nell'indirizzo con `ECHO_EVENTI_TOKEN`; senza token solo dalla rete interna, mai da un proxy
+- ✅ registro dei gestori per (tipo, evento); eventi sconosciuti accettati e ignorati con una riga nel log
+- ✅ musica: `finished` ed `error` fanno partire subito il controllo della coda che già c'era, con lo stesso lock; quello ogni 2 secondi resta
+- ✅ brano interrotto: un nuovo tentativo dal punto in cui era arrivato, con un indirizzo nuovo; la coda si ferma dopo 3 brani falliti di fila anche se l'audio non si trova
+- ✅ `cancelled`: annullati solo i processi in background recenti di quell'Echo
+- ✅ allarmi (fumo, vetro rotto): avviso nel log e punto dove collegare una notifica
+- ✅ test (509 controlli), README
+
+### Problemi trovati e corretti
+- una richiesta annullata dal client lasciava in esecuzione il comando del terminale in primo piano
+- "stop" mentre si preparava il brano successivo: il brano partiva lo stesso
+
+### Prossimi passi
+- 💡 notifica per gli allarmi sentiti dall'Echo
+
+---
+
 ## 2026-12-26 · Brani molto lunghi: niente più lettura diretta da YouTube
 
 ### Problema trovato

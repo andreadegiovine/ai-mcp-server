@@ -33,7 +33,7 @@ import os
 import sys
 from pathlib import Path
 
-from nucleo import echo_bridge, manutenzione, sandbox
+from nucleo import echo_bridge, eventi_echo, manutenzione, sandbox
 from nucleo.brani_locali import BRANI, PREFISSO_MUSICA
 from nucleo.browser import BROWSER
 from nucleo.configurazione import (
@@ -77,7 +77,7 @@ async def health(request):
 
 
 class ApiKeyMiddleware:
-    """Richiede 'Authorization: Bearer <MCP_API_KEY>' (o header X-API-Key), tranne su /health, link firmati e brani."""
+    """Richiede 'Authorization: Bearer <MCP_API_KEY>' (o X-API-Key), tranne /health, link firmati, brani ed eventi."""
 
     def __init__(self, app, chiave: str) -> None:
         self.app = app
@@ -85,10 +85,11 @@ class ApiKeyMiddleware:
 
     async def __call__(self, scope, receive, send):
         # /health e i link firmati ai file (/file/...) non richiedono la chiave: un tag <img> non può inviarla.
-        # Nemmeno il bridge Echo ce l'ha: i brani (/musica/...) sono protetti dal token casuale nel percorso
+        # Nemmeno il bridge Echo ce l'ha: i brani (/musica/...) sono protetti dal token casuale nel percorso, gli
+        # eventi (/echo/events) dal proprio token (vedi nucleo/eventi_echo.py)
         if (
             scope["type"] == "http"
-            and scope.get("path") != "/health"
+            and scope.get("path") not in ("/health", eventi_echo.PERCORSO_EVENTI)
             and not scope.get("path", "").startswith((PREFISSO_ROTTA, PREFISSO_MUSICA))
         ):
             headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
@@ -142,6 +143,8 @@ async def avvio() -> None:
                 f"Terminale SENZA sandbox: i comandi possono leggere tutto ciò che legge l'utente del "
                 f"servizio. Motivo: {motivo}"
             )
+    if echo_bridge.attivo():
+        logger.info(f"Eventi del bridge Echo: {eventi_echo.descrizione()}")
     logger.info(f"Tool attivi ({len(REGISTERED_TOOLS)}): {', '.join(REGISTERED_TOOLS)}")
     _attivita.append(asyncio.get_running_loop().create_task(manutenzione.ciclo_pulizia(PROCESSI.rimuovi_terminati)))
 
@@ -150,6 +153,7 @@ async def arresto() -> None:
     logger.info("Arresto in corso...")
     for attivita in _attivita:
         attivita.cancel()
+    eventi_echo.ferma()
     TIMER.ferma()
     PROGRAMMATE.ferma()
     PROCESSI.termina_tutti()
@@ -219,6 +223,7 @@ def main() -> None:
                 )
             except echo_bridge.BridgeError as e:
                 print(f"  {e}")
+            print(f"  Eventi: {eventi_echo.descrizione()}")
         return
     import uvicorn
 

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -16,14 +17,17 @@ from mcp.server.fastmcp import Context
 from nucleo import echo_bridge
 from nucleo.avanzamento import avanza
 from nucleo.configurazione import DATA_DIR, WORKSPACE_DIR, env_int, logger
+from nucleo.eventi_echo import gestore, nome_echo
 from nucleo.sandbox import comando_da_eseguire, esegui_comando, limiti_processo, prepara_rete, quote_shell
 from nucleo.server import UserError, tool
-from nucleo.utilita import fmt_durata, tronca
+from nucleo.utilita import fmt_durata, normalizza, tronca
 from nucleo.workspace import IdConversazione, cartella_lavoro, env_sicuro, percorso_workspace, relativo
 
 TERMINAL_MAX_OUTPUT = env_int("TERMINAL_MAX_OUTPUT", 12000)
 TERMINAL_MAX_TIMEOUT = env_int("TERMINAL_MAX_TIMEOUT", 900)
 TERMINAL_MAX_LOG_MB = env_int("TERMINAL_MAX_LOG_MB", 20)
+# "Alexa, stop" annulla solo i processi in background avviati da poco: non un lavoro lungo chiesto prima
+ANNULLA_ENTRO = 300  # secondi
 
 
 def _taglia_output(testo: str) -> str:
@@ -56,7 +60,7 @@ class GestoreProcessi:
         self.cartella = DATA_DIR / "jobs"
         self._avvisi: set[asyncio.Task] = set()
 
-    async def avvia(self, comando: str, cwd: Path, base: Path | None = None) -> str:
+    async def avvia(self, comando: str, cwd: Path, base: Path | None = None, conversazione: str = "") -> str:
         attivi = [j for j in self.jobs.values() if j["proc"].returncode is None]
         if len(attivi) >= 10:
             raise UserError("Troppi processi in background (max 10): terminane qualcuno.")
@@ -85,6 +89,7 @@ class GestoreProcessi:
             "avvio": time.time(),
             "cwd": str(cwd),
             "base": str(base or WORKSPACE_DIR),
+            "conversazione": conversazione,  # dice da dove arriva la richiesta (vedi _dell_echo)
         }
         return jid
 
@@ -96,6 +101,8 @@ class GestoreProcessi:
             if j is None:
                 return
             codice = await j["proc"].wait()
+            if j.get("annullato"):  # l'ha appena fermato l'utente: niente annuncio
+                return
             durata = fmt_durata(time.time() - j["avvio"])
             esito = "è terminato correttamente" if codice == 0 else f"è terminato con un errore, codice {codice}"
             await echo_bridge.annuncia(f"Il processo {_nome_vocale(j['comando'])} {esito}, dopo {durata}.", echo)
@@ -123,6 +130,43 @@ class GestoreProcessi:
             os.killpg(j["proc"].pid, signal.SIGTERM)
         return f"Segnale di terminazione inviato al processo {jid}."
 
+    async def annulla_richiesta(self, echo: str) -> list[str]:
+        """Richiesta interrotta su un Echo: ferma i processi in background avviati da lì negli ultimi minuti.
+
+        Quelli di cui non si conosce l'origine restano in esecuzione. Ritorna gli id annullati."""
+        limite = time.time() - ANNULLA_ENTRO
+        recenti = {jid: j for jid, j in self.jobs.items() if j["proc"].returncode is None and j["avvio"] >= limite}
+        if not recenti:
+            return []
+        try:
+            echos = await echo_bridge.elenco_echo()
+        except echo_bridge.BridgeError as e:
+            logger.warning(f"[terminale] richiesta interrotta, ma non so di quale Echo sono i processi: {e}")
+            return []
+        annullati = []
+        for jid, j in recenti.items():
+            if j["proc"].returncode is not None:  # finito mentre si chiedeva l'elenco
+                continue
+            if not _dell_echo(j["conversazione"], echo, echos):
+                logger.info(f"[terminale] il processo {jid} non risulta avviato da {echo}: continua")
+                continue
+            j["annullato"] = True
+            self.termina(jid)
+            annullati.append(jid)
+            logger.info(f"[terminale] processo {jid} annullato: richiesta interrotta su {echo}")
+        if annullati:
+            await asyncio.gather(*(self._chiudi_del_tutto(jid) for jid in annullati))
+        return annullati
+
+    async def _chiudi_del_tutto(self, jid: str, attesa: float = 5) -> None:
+        """Un processo che ignora la richiesta di terminare viene chiuso a forza."""
+        proc = self.jobs[jid]["proc"]
+        try:
+            await asyncio.wait_for(proc.wait(), attesa)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+
     def rimuovi_terminati(self, ore: float = 24) -> int:
         """Dimentica i processi terminati da più di 'ore' (i log li cancella la pulizia periodica)."""
         limite = time.time() - ore * 3600
@@ -141,6 +185,33 @@ class GestoreProcessi:
 
 
 PROCESSI = GestoreProcessi()
+
+_RE_CHAT_WEB = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
+def _dell_echo(conversazione: str, echo: str, echos: list[dict]) -> bool:
+    """True se un lavoro è stato chiesto da quell'Echo, per quanto si può sapere.
+
+    Il server non riceve il nome dell'Echo insieme alla chiamata: resta l'id della conversazione. Quello di Open
+    WebUI è un UUID: non viene da un Echo. Quello del bridge è "<id dell'Echo>-AAAAMMGG". Con un id qualsiasi la
+    richiesta si attribuisce all'Echo solo se è l'unico; con più Echo resta sconosciuta."""
+    if _RE_CHAT_WEB.match(conversazione):
+        return False
+    m = re.fullmatch(r"(.+)-\d{8}", conversazione)
+    if m:
+        for e in echos:
+            if normalizza(m[1]) in {normalizza(str(e.get(k) or "")) for k in ("node", "address", "name")} - {""}:
+                return e.get("name") == echo
+    return len(echos) == 1 and echos[0].get("name") == echo
+
+
+@gestore(("request", "cancelled"))
+async def _richiesta_interrotta(evento: dict) -> None:
+    """Richiesta fermata ("Alexa, stop") mentre l'agente lavorava.
+
+    Timer, promemoria, musica e azioni già fatte restano come sono. I tool in primo piano li interrompe già il
+    client. Il testo della richiesta non si scrive nei log."""
+    await PROCESSI.annulla_richiesta(nome_echo(evento))
 
 
 def _nome_vocale(comando: str) -> str:
@@ -194,7 +265,7 @@ async def terminale_esegui(
         raise UserError(f"Cartella inesistente: {cartella}")
     logger.info(f"[terminale] ({cwd}) $ {comando}")
     if in_background:
-        jid = await PROCESSI.avvia(comando, cwd, base)
+        jid = await PROCESSI.avvia(comando, cwd, base, (id_conversazione or "").strip())
         avviso = ""
         if avvisa_al_termine:
             if echo_bridge.attivo():
